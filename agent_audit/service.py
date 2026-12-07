@@ -69,6 +69,8 @@ class Recorder:
 
     def dispatch(self, role, method, params):
         if role == "capture" and method == "record":
+            if not self.recording_allowed():
+                return {"recording_disabled": True, "recorded": None}
             result = self.capture.accept(params["payload"], source_event_id=params.get("source_event_id"))
             path = self.store.root / "projects" / result["project"] / "constraints.md"
             if not path.exists():
@@ -103,7 +105,15 @@ class Recorder:
                 return self.store.append("owner_decision", data=params)
         raise ValueError("Operation not available on this interface")
 
+    def recording_allowed(self):
+        if not hasattr(self.store, "client"):
+            return True  # Explicit legacy fixtures have no native recording permission.
+        self.store.verify()
+        return self.store.recording_enabled is True
+
     def ingest_spool(self):
+        if not self.recording_allowed():
+            return
         spool = self.store.root / "spool"
         spool.mkdir(mode=0o700, exist_ok=True)
         for path in sorted(spool.glob("*.json"))[:20]:
@@ -218,8 +228,17 @@ class Recorder:
 
 def hook():
     """Quiet on success. A delivery failure is durably spooled and visible in local health."""
-    raw = sys.stdin.buffer.read(MAX_BLOB + 1)
     root = state_path()
+    if os.environ.get("AGENT_AUDIT_BACKEND", "protected") == "protected":
+        from .native import NativeClient
+        try:
+            if NativeClient().request("status")["recording_enabled"] is not True:
+                return 0
+        except (OSError, ValueError, KeyError) as exc:
+            # Unknown permission fails closed: do not persist incoming evidence.
+            health(root, "Recording permission unavailable; hook payload not saved: " + str(exc))
+            return 1
+    raw = sys.stdin.buffer.read(MAX_BLOB + 1)
     if len(raw) > MAX_BLOB:
         health(root, "Hook payload exceeded capture limit; payload was not captured")
         print("Agent Audit capture gap: oversized hook payload", file=sys.stderr)
@@ -235,6 +254,14 @@ def hook():
         source_event_id = str(uuid.uuid4())
         call("capture", "record", {"payload": payload, "source_event_id": source_event_id}, root=root)
     except (OSError, ValueError) as exc:
+        if os.environ.get("AGENT_AUDIT_BACKEND", "protected") == "protected":
+            from .native import NativeClient
+            try:
+                if NativeClient().request("status")["recording_enabled"] is not True:
+                    return 0
+            except (OSError, ValueError, KeyError) as permission_error:
+                health(root, "Recording permission unavailable; hook payload not queued: " + str(permission_error))
+                return 1
         queued = {"queued_utc": utc(), "payload": payload, "source_event_id": source_event_id}
         data = canonical(queued)
         atomic_write(root / "spool" / (digest(data) + ".json"), data)

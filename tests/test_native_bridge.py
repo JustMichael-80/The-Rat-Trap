@@ -146,6 +146,75 @@ class NativeBridgeCase(unittest.TestCase):
             launch.assert_not_called()
             integrations.assert_not_called()
 
+    def test_protected_file_snapshot_uses_no_legacy_anchor(self):
+        from agent_audit.capture import Capture
+        fixture = FormatFixture()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            work = base / "work"
+            work.mkdir()
+            target = work / "sample.py"
+            target.write_bytes(b"assert True\n")
+            store = ProtectedStore(base / "views", transport=fixture)
+            try:
+                snapshot = Capture(store)._file(target, work, "a" * 24, "fixture")
+                self.assertEqual(store.blob(snapshot["sha256"]), target.read_bytes())
+            finally:
+                store.close()
+
+    def test_disabled_hook_does_not_read_or_queue_payload(self):
+        from agent_audit.service import hook
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"AGENT_AUDIT_STATE": temp, "AGENT_AUDIT_BACKEND": "protected"}), \
+             patch("agent_audit.native.NativeClient.request", return_value={"recording_enabled": False}), \
+             patch("agent_audit.service.sys.stdin") as source, patch("agent_audit.service.call") as deliver:
+            self.assertEqual(hook(), 0)
+            source.buffer.read.assert_not_called()
+            deliver.assert_not_called()
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_disabled_recorder_does_not_process_capture_or_pending_spool(self):
+        from agent_audit.service import Recorder
+        fixture = FormatFixture()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            store = ProtectedStore(root, transport=fixture)
+            rec = object.__new__(Recorder)
+            rec.store = store
+            spool = root / "spool"
+            spool.mkdir()
+            queued = spool / "pending.json"
+            queued.write_bytes(b"pending evidence must remain untouched")
+            try:
+                self.assertEqual(rec.dispatch("capture", "record", {"payload": {}}), {"recording_disabled": True, "recorded": None})
+                rec.ingest_spool()
+                self.assertTrue(queued.exists())
+                self.assertEqual(len(fixture.records), 1)
+                self.assertEqual(fixture.evidence, {})
+            finally:
+                store.close()
+
+    def test_hook_revoked_permission_prevents_delivery_failure_spooling(self):
+        from agent_audit.service import hook
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"AGENT_AUDIT_STATE": temp, "AGENT_AUDIT_BACKEND": "protected"}), \
+             patch("agent_audit.native.NativeClient.request", side_effect=[{"recording_enabled": True}, {"recording_enabled": False}]), \
+             patch("agent_audit.service.sys.stdin", SimpleNamespace(buffer=io.BytesIO(b'{"prompt":"must not queue"}'))), \
+             patch("agent_audit.service.call", side_effect=OSError("delivery failed")):
+            self.assertEqual(hook(), 0)
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_unknown_recording_permission_fails_closed_without_reading_payload(self):
+        from agent_audit.service import hook
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"AGENT_AUDIT_STATE": temp, "AGENT_AUDIT_BACKEND": "protected"}), \
+             patch("agent_audit.native.NativeClient.request", side_effect=OSError("helper unavailable")), \
+             patch("agent_audit.service.sys.stdin") as source:
+            self.assertEqual(hook(), 1)
+            source.buffer.read.assert_not_called()
+            self.assertFalse((Path(temp) / "spool").exists())
+            self.assertIn("payload not saved", (Path(temp) / "health-error.json").read_text())
+
     @unittest.skipUnless(os.environ.get("RATTRAP_INTEROP_DIR"), "requires exported real Swift fixture")
     def test_real_swift_produced_log_verifies_in_python(self):
         root = Path(os.environ["RATTRAP_INTEROP_DIR"])

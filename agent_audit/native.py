@@ -66,6 +66,8 @@ class ProtectedStore:
     """Same recorder interface as the legacy store; authoritative state stays in the helper."""
     def __init__(self, root: Path, anchor=None, *, transport=None):
         self.root = root.resolve()
+        # Capture's legacy checkpoint exclusion has no user-owned counterpart here.
+        self.anchor = None
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = (self.root / ".recorder.lock").open("a+b")
         try:

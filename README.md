@@ -63,7 +63,7 @@ Native v2 records preserve the exact canonical body bytes as base64 before signi
 
 The helper listens on `/var/run/com.chronodyne.rattrap.sock`. The Python review interface can read every project; there is no per-project authorization. Do not run the helper from a Python checkout or run Python as root.
 
-The root-only installer, `scripts/install-macos-helper.sh --operator-uid UID`, provisions the approval identity and writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It does not load or start the helper. The helper's `--serve` mode refuses to run as a non-root user. Installation and 16 live acceptance checks passed on the development Mac: protected ownership, denial of signing-key reads and capture attempts, rejection of unauthenticated and duplicate approvals, an authenticated synthetic corrective-rule approval, signature verification, and generation of the corrective file. Recording remained disabled throughout. These checks do not certify other Macs or test capture with recording enabled.
+The root-only installer, `scripts/install-macos-helper.sh --operator-uid UID`, provisions the approval identity and writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It does not load or start the helper. The helper's `--serve` mode refuses to run as a non-root user. Installation and 16 live acceptance checks passed on the development Mac: protected ownership, denial of signing-key reads and capture attempts, rejection of unauthenticated and duplicate approvals, an authenticated synthetic corrective-rule approval, signature verification, and generation of the corrective file. Recording remained disabled throughout. These checks do not certify other Macs. Subsequent disposable-project checks exercised authenticated temporary recording, exact file snapshots, the standalone scan trigger, separate fresh MCP review clients, recorder restart, review completion, and capture refusal after disabling. Native helper restart preserved the signing identity, sealed head, review checkpoint and approved rules. Recording was restored to off; no global hooks were installed.
 
 ## Python capture and review
 
@@ -74,3 +74,9 @@ NERFAudit's unchanged `guard.py`, `detectors.py`, `covert_detectors.py`, and req
 Reviewers can see all projects through the connected review interface. Findings are evidence-linked assessments, not guarantees of actual provider intent or transcript origin. Proposed `DO NOT` rules remain inactive until authenticated approval. Approved rules are saved as derived files and are not automatically injected into coding instructions. No repair is executed automatically.
 
 Run Python tests with `python3 -m unittest discover -s tests -v`. Tests use disposable state; integration tests need permission to bind a local Unix socket. They do not install hooks or start the installed helper.
+
+## Disposable-project validation
+
+The Python regression suite passed 49 checks on the development Mac. Live recording tests found and fixed a protected-store snapshot compatibility issue and disabled-hook queue behavior. Protected hooks now check recording permission before reading payloads and before queuing failed delivery; unavailable permission fails closed. The recorder rejects disabled capture before processing it and leaves pending spool data untouched while disabled.
+
+Fresh-reviewer tests used separate MCP client processes with synthetic assessments. They verify saved progress and read-only evidence access, not the quality of an independent model’s semantic judgment. Interactive cancellation checks are tracked separately from successful authorization.
