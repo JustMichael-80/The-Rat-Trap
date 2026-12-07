@@ -166,7 +166,7 @@ def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Rat Trap: local sealed agent evidence and incremental review")
     subs = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "install", "daemon", "hook", "mcp", "health", "projects"):
+    for name in ("init", "install", "daemon", "hook", "mcp", "health", "projects", "native-status"):
         subs.add_parser(name)
     status = subs.add_parser("review-status")
     status.add_argument("--project", default="")
@@ -177,14 +177,18 @@ def main(argv=None):
     submit.add_argument("file", type=Path, help="JSON with project, review_id, reviewer, summary, findings and constraints")
     page = subs.add_parser("submit-review-page")
     page.add_argument("file", type=Path, help="JSON assessment including project, review_id and page_id")
+    recording = subs.add_parser("recording-permission", help="Authenticate a recording permission change; never installs hooks")
+    state = recording.add_mutually_exclusive_group(required=True)
+    state.add_argument("--enable", action="store_true")
+    state.add_argument("--disable", action="store_true")
     approve = subs.add_parser("approve-constraint")
     approve.add_argument("--project", required=True)
     approve.add_argument("--review-seq", required=True, type=int)
     approve.add_argument("--proposal-index", required=True, type=int)
     approve.add_argument("--approval", required=True, help="Exact owner's approval text")
     verify = subs.add_parser("verify")
-    verify.add_argument("--store", type=Path, default=state_path())
-    verify.add_argument("--checkpoint", type=Path, default=anchor_path())
+    verify.add_argument("--store", type=Path, help="Public exported log directory for offline verification")
+    verify.add_argument("--checkpoint", type=Path, help="Independently retained checkpoint for that export")
     checkpoint = subs.add_parser("checkpoint")
     checkpoint.add_argument("--out", type=Path, required=True)
     report = subs.add_parser("report")
@@ -192,13 +196,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
-            store = Store.initialize(state_path(), anchor_path())
-            result = store.checkpoint()
-            store.close()
+            raise PermissionError("Provision the root-owned macOS helper first; production initialization no longer creates a user-readable signing key")
         elif args.command == "install":
-            if not state_path().exists():
-                store = Store.initialize(state_path(), anchor_path())
-                store.close()
+            from .native import NativeClient
+            if os.environ.get("AGENT_AUDIT_BACKEND", "protected") != "protected":
+                raise PermissionError("Legacy login recording installation is disabled")
+            if not NativeClient().request("status")["recording_enabled"]:
+                raise PermissionError("Recording remains off. Authenticate recording-permission --enable before installing capture hooks")
             health = launch_service()
             result = {"service": health, "integrations": install_integrations()}
             if any(isinstance(v, dict) and not v["configured"] for v in result["integrations"]["mcp"].values()):
@@ -220,6 +224,12 @@ def main(argv=None):
             from .mcp_server import serve
             serve()
             return 0
+        elif args.command == "native-status":
+            from .native import NativeClient
+            result = NativeClient().request("status")
+        elif args.command == "recording-permission":
+            from .native import NativeClient
+            result = NativeClient().approve({"operation": "set_recording", "enabled": args.enable})
         elif args.command == "health":
             result = call("owner", "health")
         elif args.command in ("projects", "review-status"):
@@ -234,9 +244,21 @@ def main(argv=None):
             result = call("owner", "approve_constraint", {"project": args.project, "review_seq": args.review_seq,
                           "proposal_index": args.proposal_index, "approval": args.approval})
         elif args.command == "verify":
-            meta, events = read_verified(args.store.resolve(), args.checkpoint.resolve())
-            result = {"verified": True, "log_id": meta["log_id"], "records": len(events),
-                      "checkpoint": str(args.checkpoint.resolve())}
+            if args.store is None:
+                if args.checkpoint is not None:
+                    raise ValueError("Offline --checkpoint requires --store")
+                from .native import ProtectedStore
+                store = ProtectedStore(state_path())
+                try:
+                    result = {"verified": True, "protected_checkpoint": store.verify()}
+                finally:
+                    store.close()
+            else:
+                if args.checkpoint is None:
+                    raise ValueError("Offline verification requires an independently retained --checkpoint")
+                meta, events = read_verified(args.store.resolve(), args.checkpoint.resolve())
+                result = {"verified": True, "log_id": meta["log_id"], "records": len(events),
+                          "checkpoint": str(args.checkpoint.resolve())}
         elif args.command == "checkpoint":
             result = call("owner", "checkpoint")
             if args.out.exists():

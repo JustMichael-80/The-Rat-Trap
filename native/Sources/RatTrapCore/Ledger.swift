@@ -1,0 +1,132 @@
+import Foundation
+import CryptoKit
+import Darwin
+
+public final class Ledger {
+    public let root: URL
+    public let metadata: [String: Any]
+    private let key: Curve25519.Signing.PrivateKey
+    private let lockFD: Int32
+    private let logFD: Int32
+    public private(set) var records: [[String: String]] = []
+    public private(set) var bodies: [[String: Any]] = []
+    private var currentHash = String(repeating: "0", count: 64)
+    public var headHash: String { currentHash }
+    public var recordingEnabled: Bool { bodies.last(where: { $0["kind"] as? String == "recording_changed" }).flatMap { ($0["data"] as? [String: Any])?["enabled"] as? Bool } ?? false }
+    public var checkpoint: [String: Any] { metadata.merging(["seq": records.count, "hash": headHash, "recording_enabled": recordingEnabled]) { _, new in new } }
+
+    public static func create(at root: URL) throws -> Ledger {
+        guard !FileManager.default.fileExists(atPath: root.path) else { throw TrapError.invalid("Refusing to replace an existing protected store") }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        // Reject inherited grants before any private key bytes exist, including during provisioning.
+        try assertNoACLGrants(root.path, writeOnly: false)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("evidence"), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("pending"), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let key = Curve25519.Signing.PrivateKey()
+        let meta: [String: Any] = ["log_id": UUID().uuidString.lowercased(), "public_key": key.publicKey.rawRepresentation.base64EncodedString(), "created_utc": now(), "format": 2]
+        try secureWrite(root.appendingPathComponent("signing.key"), key.rawRepresentation)
+        try secureWrite(root.appendingPathComponent("identity.json"), json(meta))
+        try secureWrite(root.appendingPathComponent("events.jsonl"), Data())
+        let ledger = try Ledger(at: root, allowEmpty: true)
+        _ = try ledger.commit(kind: "genesis", project: "", session: "", data: ["version": "0.3.0", "recording_enabled": false], evidence: [])
+        return ledger
+    }
+    public init(at root: URL, allowEmpty: Bool = false) throws {
+        self.root = root
+        metadata = try object(Data(contentsOf: root.appendingPathComponent("identity.json")))
+        guard let id = metadata["log_id"] as? String, UUID(uuidString: id) != nil,
+              metadata["public_key"] is String, try integer(metadata["format"]) == 2 else { throw TrapError.invalid("Invalid protected identity") }
+        key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(contentsOf: root.appendingPathComponent("signing.key")))
+        guard key.publicKey.rawRepresentation.base64EncodedString() == metadata["public_key"] as? String else { throw TrapError.invalid("Signer identity mismatch") }
+        lockFD = open(root.appendingPathComponent("writer.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+        guard lockFD >= 0 else { throw POSIXError(.EIO) }
+        guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { close(lockFD); throw TrapError.invalid("Another helper owns the ledger") }
+        logFD = open(root.appendingPathComponent("events.jsonl").path, O_WRONLY | O_APPEND | O_NOFOLLOW)
+        guard logFD >= 0 else { close(lockFD); throw POSIXError(.EIO) }
+        try reload(allowEmpty: allowEmpty)
+    }
+    deinit { close(logFD); close(lockFD) }
+    private func reload(allowEmpty: Bool) throws {
+        let log = try Data(contentsOf: root.appendingPathComponent("events.jsonl"))
+        guard log.isEmpty || log.last == 10 else { throw TrapError.invalid("Incomplete protected log; explicit recovery required") }
+        var previous = String(repeating: "0", count: 64)
+        for line in log.split(separator: 10) {
+            let raw = Data(line)
+            guard let envelope = try JSONSerialization.jsonObject(with: raw) as? [String: String], envelope.count == 2,
+                  Set(envelope.keys) == Set(["body_b64", "signature"]), try json(envelope) == raw else { throw TrapError.invalid("Invalid sealed envelope") }
+            let bodyBytes = try bytes(envelope["body_b64"])
+            let signature = try bytes(envelope["signature"])
+            guard key.publicKey.isValidSignature(signature, for: eventDomain + bodyBytes) else { throw TrapError.invalid("Protected signature mismatch") }
+            let body = try object(bodyBytes)
+            guard try integer(body["seq"]) == records.count + 1, body["prev_hash"] as? String == previous,
+                  body["log_id"] as? String == metadata["log_id"] as? String,
+                  body["schema"] as? String == "agent-audit.event.v2" else { throw TrapError.invalid("Broken protected chain") }
+            for hash in (body["evidence"] as? [String] ?? []) { _ = try readEvidence(hash) }
+            records.append(envelope); bodies.append(body); previous = sha(raw)
+        }
+        currentHash = previous
+        guard allowEmpty || bodies.first?["kind"] as? String == "genesis" else { throw TrapError.invalid("Missing protected genesis") }
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("checkpoint.json").path) {
+            let pin = try object(Data(contentsOf: root.appendingPathComponent("checkpoint.json")))
+            let seq = try integer(pin["seq"])
+            guard seq >= 1, seq <= records.count, pin["hash"] as? String == sha(try json(records[seq - 1])) else { throw TrapError.invalid("Protected checkpoint mismatch or log truncation") }
+        } else if !allowEmpty { throw TrapError.invalid("Missing protected checkpoint") }
+    }
+    public func put(_ data: Data) throws -> String {
+        guard recordingEnabled else { throw TrapError.invalid("Recording is disabled; no evidence accepted") }
+        guard data.count <= 16 * 1024 * 1024 else { throw TrapError.invalid("Evidence exceeds 16 MiB") }
+        let hash = sha(data), path = root.appendingPathComponent("evidence/" + sha(data))
+        if FileManager.default.fileExists(atPath: path.path) { _ = try readEvidence(hash) }
+        else { try secureWrite(path, data) }
+        return hash
+    }
+    public func readEvidence(_ value: String) throws -> Data {
+        let hash = try hex(value)
+        let path = root.appendingPathComponent("evidence/" + hash)
+        var info = stat()
+        guard lstat(path.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw TrapError.invalid("Missing or symlinked protected evidence") }
+        let data = try Data(contentsOf: path)
+        guard sha(data) == hash else { throw TrapError.invalid("Protected evidence was altered") }
+        return data
+    }
+    // The authority constructs sequence, timestamps and links; callers cannot select an earlier head.
+    public func append(_ params: [String: Any]) throws -> [String: String] {
+        guard let kind = params["kind"] as? String,
+              ["capture", "capture_gap", "capture_processed", "transcript_chunk", "transcript_observed", "detector_finding", "review_opened", "review_page", "review_page_assessed", "review_completed", "spool_replayed", "recorder_started", "recorder_stopped"].contains(kind) else { throw TrapError.invalid("Sensitive or unsupported event: use authenticated approval") }
+        guard try integer(params["expected_seq"]) == records.count, params["expected_hash"] as? String == headHash else { throw TrapError.invalid("Stale protected head; refresh before retry") }
+        if ["capture", "capture_gap", "capture_processed", "transcript_chunk", "transcript_observed", "detector_finding", "spool_replayed"].contains(kind) && !recordingEnabled { throw TrapError.invalid("Recording is disabled") }
+        guard let project = params["project"] as? String, let session = params["session"] as? String,
+              let data = params["data"] as? [String: Any], let evidence = params["evidence"] as? [String] else {
+            throw TrapError.invalid("Event requires project/session strings, a data object and an evidence array")
+        }
+        return try commit(kind: kind, project: project, session: session, data: data, evidence: evidence)
+    }
+    func commit(kind: String, project: String, session: String, data: [String: Any], evidence: [String]) throws -> [String: String] {
+        if !project.isEmpty { _ = try hex(project, length: 24) }
+        guard session.utf8.count <= 1024 else { throw TrapError.invalid("Session identifier too long") }
+        for hash in evidence { _ = try readEvidence(hash) }
+        let body: [String: Any] = ["schema": "agent-audit.event.v2", "seq": records.count + 1, "prev_hash": headHash,
+                                  "log_id": metadata["log_id"]!, "captured_utc": now(), "kind": kind,
+                                  "project": project, "session": session, "data": data, "evidence": Array(Set(evidence)).sorted()]
+        let bodyBytes = try json(body)
+        guard bodyBytes.count <= 20 * 1024 * 1024 else { throw TrapError.invalid("Event exceeds limit") }
+        let envelope = ["body_b64": bodyBytes.base64EncodedString(), "signature": try key.signature(for: eventDomain + bodyBytes).base64EncodedString()]
+        let line = try json(envelope) + Data([10])
+        try writeAll(logFD, line)
+        guard fsync(logFD) == 0 else { throw POSIXError(.EIO) }
+        records.append(envelope); bodies.append(body)
+        currentHash = sha(line.dropLast())
+        try secureWrite(root.appendingPathComponent("checkpoint.json"), json(checkpoint))
+        return envelope
+    }
+    public func page(after: Int, limit: Int) throws -> [[String: String]] {
+        guard after >= 0, after <= records.count, limit >= 1, limit <= 100 else { throw TrapError.invalid("Invalid event range") }
+        var result: [[String: String]] = [], size = 0
+        for record in records.dropFirst(after).prefix(limit) {
+            let count = try json(record).count
+            if size + count > 28 * 1024 * 1024 && !result.isEmpty { break }
+            result.append(record); size += count
+        }
+        return result
+    }
+}

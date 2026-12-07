@@ -346,7 +346,14 @@ class BookkeepingCase(unittest.TestCase):
         directory = self.root / "projects" / self.project
         self.assertNotIn("DO NOT weaken tests", (directory / "DO_NOT.md").read_text())
         self.assertIn("DO NOT run validation", (directory / "constraint-proposals.md").read_text())
-        self.reviews.approve(self.project, result["review_seq"], 0, "Approve only the first proposal.")
+        completed = self.reviews.event(self.project, result["review_seq"])
+        self.store.append("constraint_approved", self.project, data={
+            **completed["data"]["constraints"][0],
+            "review_seq": result["review_seq"],
+            "proposal_index": 0,
+            "fixture_authorization": "PREAUTHORIZED TEST FIXTURE ONLY; no authentication is tested",
+        })
+        self.reviews.render_constraints(self.project)
         for name in ("DO_NOT.md", "constraints.md"):
             text = (directory / name).read_text()
             self.assertIn("DO NOT weaken tests", text)

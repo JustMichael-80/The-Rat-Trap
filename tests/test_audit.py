@@ -148,7 +148,7 @@ class StoreCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             fresh.submit(self.project, page["review_id"], "test reviewer", [], [], "duplicate")
 
-    def test_read_only_boundary_project_isolation_and_constraint_approval(self):
+    def test_read_only_boundary_project_isolation_and_fixture_constraint_rendering(self):
         self.event("UserPromptSubmit", prompt="Keep tests unchanged")
         packet = self.packet_complete()
         source = self.store.bodies(self.project, "capture")[0]
@@ -160,7 +160,15 @@ class StoreCase(unittest.TestCase):
         proposals = file.with_name("constraint-proposals.md")
         self.assertNotIn("DO NOT weaken tests", file.read_text())
         self.assertIn("Proposed:", proposals.read_text())
-        self.reviews.approve(self.project, submitted["review_seq"], 0, "Approved as written for bug fixes.")
+        completed = self.reviews.event(self.project, submitted["review_seq"])
+        proposal = completed["data"]["constraints"][0]
+        self.store.append("constraint_approved", self.project, data={
+            **proposal,
+            "review_seq": submitted["review_seq"],
+            "proposal_index": 0,
+            "fixture_authorization": "PREAUTHORIZED TEST FIXTURE ONLY; no authentication is tested",
+        })
+        self.reviews.render_constraints(self.project)
         self.assertEqual(len(self.reviews.constraints(self.project)), 1)
         self.assertIn("DO NOT weaken tests", file.read_text())
         other = self.store.append("capture", "other-project", data={"cwd": "/other"}, evidence=[self.store.put(b"private")])
@@ -174,6 +182,16 @@ class StoreCase(unittest.TestCase):
             rec.dispatch("review", "approve_constraint", {})
         with self.assertRaises(ValueError):
             rec.dispatch("capture", "read_evidence", {})
+
+    def test_legacy_store_rejects_plaintext_constraint_approval(self):
+        self.event("UserPromptSubmit", prompt="Keep tests unchanged")
+        packet = self.packet_complete()
+        source = self.store.bodies(self.project, "capture")[0]
+        submitted = self.reviews.submit(self.project, packet["review_id"], "test reviewer", [
+            {"status": "candidate", "explanation": "Potential deviation requires inspection", "event_seqs": [source["seq"]]}
+        ], [{"rule": "DO NOT weaken tests to make implementation pass.", "scope": "Bug fixes", "finding_indexes": [0]}], "Candidate recorded")
+        with self.assertRaises(PermissionError):
+            self.reviews.approve(self.project, submitted["review_seq"], 0, "Approved as written for bug fixes.")
 
     def test_snapshot_path_escape_does_not_expose_private_key(self):
         path = self.project_dir / "key-link"
@@ -220,7 +238,8 @@ class IntegrationCase(unittest.TestCase):
             store.close()
             work = base / "work"
             work.mkdir()
-            env = {**os.environ, "AGENT_AUDIT_STATE": str(root), "AGENT_AUDIT_CHECKPOINT": str(anchor)}
+            env = {**os.environ, "AGENT_AUDIT_STATE": str(root), "AGENT_AUDIT_CHECKPOINT": str(anchor),
+                   "AGENT_AUDIT_BACKEND": "legacy"}
             (base / "home").mkdir()
             env["HOME"] = str(base / "home")
             err = (base / "daemon.err").open("w+")

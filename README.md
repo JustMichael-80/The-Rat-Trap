@@ -2,86 +2,75 @@
 
 ![Rat Trap banner supplied by the project owner](assets/rat-trap.jpg)
 
-Local automatic recording for Claude Code, signed evidence, resumable semantic review, and approved corrective instructions. Nothing is uploaded or published. No cloud API key or local model is required. The reviewing LLM is supplied by the chat client you choose; using a cloud reviewer sends the evidence it reads to that provider under that client's normal operation.
+Local agent-session capture, signed evidence, resumable semantic review, and approved corrective instructions. Rat Trap does not upload or publish data by itself. If you use a cloud reviewer, the chat client may send the evidence it reads to that provider.
 
-**Recording is opt-in.** Cloning the repository, importing the package or running tests does not install hooks or start a login service. Run `python3 run.py install` only when you explicitly want to activate recording and the review integrations. Development and repository review can take place with recording switched off.
-
-## Installed use
-
-After explicitly installing, open a **new Claude Code session or Codex chat with the local-agent-audit MCP connected**, do ordinary coding work, then say **scan the logs**. The review workflow reads a page and its original evidence, saves that page's assessment, and proceeds to the next. An unfinished page is replayed to a fresh instance; saved page findings survive handoff and are included in the final review. Phrase detection alone never starts an LLM or makes a network request.
-
-**seal this incident** as a standalone user prompt adds an incident marker. Quoted mentions do not trigger it. It bookmarks already recorded work; it does not declare that a violation occurred.
-
-This release automatically captures **Claude Code** sessions, not arbitrary Claude web/mobile chats or Codex work. Codex is configured as a reviewer. The reviewer is not given arbitrary file access by this MCP, nor tools to edit evidence, activate constraints or run repairs. Other filesystem/shell tools the client separately grants remain outside this boundary.
-
-## Components and reuse
-
-NERFAudit's unchanged `guard.py`, `detectors.py`, `covert_detectors.py`, and required `spend.py` are vendored at revision `a22638c6adf003d82d2524cde0e6fc094cd2d854a44341b873e0aab64e62d4e1`. The manifest records hashes checked at service startup; the upstream MIT license is retained. They provide edit checks and completion-claim expressions. We deliberately do not use the temporary upstream ledger, custom Ed25519 arithmetic, public-submission worker, or dependencies for pandas/NumPy/matplotlib. Signatures use the established `cryptography` library (Apache-2.0/BSD licensed); file handling and MCP transport use Python's standard library. A small offline report displays review categories and signed records without external assets. It is not the upstream public scorecard.
+**Recording is off by default.** The production recorder uses a root-owned macOS helper. The native helper and approval app have been compiled, but installation has **not** been performed and recording remains off. A real Touch ID or password authorization prompt still needs a human test.
 
 ## Commands
 
-From this checkout, use `python3 run.py` followed by:
+Use `python3 run.py` from this checkout:
 
 | Command | Result |
 | --- | --- |
-| `install` | Initialize once, load a macOS login service, merge Claude hooks, register MCP with installed Claude/Codex CLIs, and install the review skill |
-| `health` | Verify integrity, show projects, delayed captures and the last delivery error |
-| `projects` | List recorded project identifiers and canonical working directories |
-| `review-status --project ID` | Show the last completed checkpoint and pending events |
-| `scan --project ID` | Read the next pending review packet; this does not itself perform semantic review |
-| `submit-review FILE.json` | Append a structured review produced by a reviewer |
-| `submit-review-page FILE.json` | Save a page assessment, including its page_id, before advancing |
-| `approve-constraint --project ID --review-seq N --proposal-index I --approval 'exact approval'` | Record owner approval and activate that proposed rule in the readable file |
-| `report --project ID` | Generate the local offline HTML report |
-| `checkpoint --out /absolute/new/path.json` | Export a public verification checkpoint; refuses to replace an existing export |
-| `verify --store /path/to/store --checkpoint /path/to/pinned-checkpoint.json` | Verify every signature, hash link, evidence blob and checkpoint prefix |
+| `native-status` | Read the protected helper's status. |
+| `recording-permission --enable` | Open the protected approval app and authenticate a recording-permission change. Does not install hooks. |
+| `recording-permission --disable` | Authenticate a request to disable recording. |
+| `install` | After recording is enabled and the protected helper is live, install the unprivileged capture service and client hooks/integrations. |
+| `health`, `projects`, `review-status --project ID` | Inspect recorder health, projects, and review progress. |
+| `scan --project ID` | Read the next pending review packet. |
+| `submit-review FILE.json`, `submit-review-page FILE.json` | Save reviewer findings and page assessments. |
+| `approve-constraint --project ID --review-seq N --proposal-index I --approval 'exact approval'` | Request authenticated approval for a proposed rule. |
+| `report --project ID` | Generate the local offline report. |
+| `checkpoint --out /absolute/path.json` | Export a checkpoint without replacing an existing file. |
+| `verify --store PATH --checkpoint PATH` | Verify supported legacy v1 and protected v2 records. |
 
-`init` initializes without service installation. `daemon` runs the foreground recorder. `mcp` runs the review interface over newline-delimited JSON-RPC on stdio. `hook` accepts Claude Code JSON on stdin. Tests can isolate paths using `AGENT_AUDIT_STATE` and `AGENT_AUDIT_CHECKPOINT`.
+`init` refuses to create a plaintext user-owned signing key. A fresh v2 log and event-signing key are created by the root helper during `--provision`. Existing user-key history is preserved in place; it is not migrated or retroactively protected.
 
-## Storage and verification
+The protected backend is the default. `AGENT_AUDIT_BACKEND=legacy` selects explicit offline or fixture compatibility only. Legacy mode cannot authorize sensitive actions and is not an installation fallback. Old history remains under `~/.local/share/agent-audit`; unprivileged views default to `~/.local/share/rat-trap`.
 
-Default evidence directory: `~/.local/share/agent-audit/`. Default local witness checkpoint: `~/.local/state/agent-audit/checkpoint.json`. Logs: `~/Library/Logs/AgentAudit/`. Login service: `~/Library/LaunchAgents/com.chronodyne.agent-audit.plist`.
+## Native build and checks
 
-`events.jsonl` is the sole authoritative history, including original captures, detector findings, page assessments, completed reviews, owner decisions and constraint approvals. Each canonical record has a sequence, prior record hash, evidence references, UTC capture time, source timestamp when supplied, and an Ed25519 signature. Originals are stored by SHA-256 under `evidence/`. The public identity is `identity.json`; `signing.key` is private and must never be included in an evidence export. `projects/ID/DO_NOT.md`, `constraint-proposals.md`, the approved-only compatibility file `constraints.md`, and `report.html` are derived views, not authoritative originals. Existing signed records remain readable; upgrading never rewrites their bytes.
+Build and stage the helper and approval app with:
 
-A single writer holds an OS file lock. Evidence is flushed before the referring event; the event is flushed before acknowledgment and the witness checkpoint is atomically replaced. Startup verifies the entire history and evidence, refusing altered, truncated, incomplete or incompatible data. Missing identity/key/checkpoint files are **not** silently recreated. A crash after an acknowledged record cannot lose the acknowledged bytes under normal filesystem guarantees. A partial unacknowledged record requires preservation and explicit recovery rather than automatic truncation.
+```sh
+scripts/build-macos.sh
+```
 
-Export a checkpoint to independently controlled storage if you need a witness outside this Mac account. Verification of an old exported checkpoint permits later appends and rejects changes to its earlier history. A local checkpoint under the same login is not an independent witness. No timestamp authority is contacted; local time is not independently certified.
+Run the 14 native protocol/security fixture checks with SwiftPM's executable runner (there is no XCTest dependency):
 
-## Capture scope and gaps
+```sh
+swift run --package-path native RatTrapSecurityTests
+```
 
-Hooks capture SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop, StopFailure, SessionEnd, SubagentStop and InstructionsLoaded. Claude Code must actually load and fire these events. Compatible event schemas were checked against Claude Code 2.1.334; synthetic tests do not demonstrate every real host behavior. Restart sessions after installing hooks.
+All 14 standalone checks have passed on this Mac. They use software P-256 fixtures and do not prove Secure Enclave or human authentication behavior.
 
-Direct file tools capture full before/after bytes within the working directory (including macOS canonical-path handling), up to 16 MiB per file. Checks use whole file images rather than replacement fragments. NERFAudit's deepest structural checks are Python-specific; regex checks cover some other languages. Rules are candidates for semantic review, never proof of intent.
+These build-only app commands do not require installation:
 
-Shell tools preserve tracked Git diffs before/after execution. **Untracked shell-created files are not snapshotted by this minimal version**, and automatic edit classification runs on direct file-tool edits. Tracked changes still appear in the sealed diffs for semantic review. Non-Git directories lack that shell diff coverage. Network-side actions, files outside the working directory, undelivered host events, and unavailable backend model identities cannot be reconstructed by this recorder. Deleted files and oversized files produce explicit capture limits/gaps where observed.
+```sh
+native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --capabilities
+native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --authentication-test
+```
 
-Transcript bytes are captured incrementally on stop/session-end events. Before extending a transcript, the recorder verifies every previously captured chunk in its current generation. A changed prefix, rotation or truncation produces a gap and a new generation; earlier evidence is retained. This also verifies legacy chunks without generation identifiers. Local instruction files are snapshotted on session/prompt events; InstructionsLoaded additionally preserves the actual loaded rule file, including project `.claude/rules` files, within permitted project/global/ancestor paths. Missing or unreadable instructions produce gaps. This does not guarantee capture of every hidden system/developer instruction or model context. Source times and reviewer identities are recorded as reported. The transcript itself may be edited before observation; sealing establishes the stored bytes, not their truth.
+The authentication self-test requires a human to complete Touch ID or the account-password prompt. It uses an ephemeral key, persists no key, approves no real operation, and does not start recording. This prompt test has not yet been performed. Development builds use ad-hoc signing unless `CODESIGN_IDENTITY` is set; signing is not notarization.
 
-If the recorder is unavailable, hooks spool original payloads and their source-event IDs locally, leave a health error and return a nonblocking error. IDs are committed in the original capture, so acknowledgment loss or a crash before the later replay receipt does not duplicate that observation. Incomplete detector/transcript processing resumes on retry. Distinct source IDs remain distinct even when payloads match. Legacy queued items get stable IDs from their original bytes; existing legacy replay receipts are honored.
+## Protected authority
 
-Replay is marked as delayed; its timestamp is not represented as the original action time. Files can change while delivery is delayed: later snapshots cannot recreate an uncaptured before-image. An invalid queued item is preserved in `quarantine/` with its exact bytes referenced by a signed capture-gap record, allowing later valid items to continue. Storage and integrity errors still stop processing rather than being mislabeled as bad input. `health` reports the quarantine count. Do not mistake quiet operation for proven complete coverage.
+The root-owned helper keeps its authoritative v2 ledger and Ed25519 event-signing key at `/Library/Application Support/RatTrap/private`, with public metadata at `/Library/Application Support/RatTrap/public.json`. Python handles unprivileged detection and review views; it does not hold the authoritative signing key. The default unprivileged view/cache directory is `~/.local/share/rat-trap`.
 
-## Review and corrective instructions
+The approval app holds a Secure Enclave P-256 key protected by per-operation `userPresence`. The helper pins the installed app's code-directory hash and checks the peer audit token on live redemption. Each approval binds a nonce, expiry, exact action, and precondition. The only sensitive operations are `approve_constraint` and `set_recording`; there is no key rotation or deletion endpoint, arbitrary signing method, file-read method, or command-execution method.
 
-The MCP exposes review_status, read_review_packet, read_event, read_evidence, submit_review_page and submit_review. Each ticket freezes an ending sequence/hash. Packet delivery does not advance semantic progress: the same page ID and events are returned until its assessment is durably saved. A fresh instance resumes at the first unassessed page. Saved assessments and their record IDs are provided as context; use read_event for their full findings. Old delivery-only records never count as saved assessments.
+Native v2 records preserve the exact canonical body bytes as base64 before signing, avoiding cross-language float and Unicode reserialization differences. The verifier supports both v1 legacy records and v2 protected records. The root-owned log/key provide protection from same-account rewrites after installation; same-account callers can still submit untrusted events. Root or administrator compromise is outside this boundary.
 
-Call submit_review_page with project, review_id, page_id, reviewer, summary, findings and constraints. Findings cite event_seqs; constraints include a rule beginning with DO NOT, its scope, and finding_indexes into that page's findings. Identical page-assessment retries return the original receipt; conflicting retries are rejected. After all pages, submit_review aggregates the saved findings and proposals automatically. Pass empty findings/constraints unless adding concluding findings. As a convenience, submit_review can assess the final delivered page and complete the review. Final submissions are also idempotent across lost acknowledgments and crashes between the page assessment and completion. Work arriving during a review waits for the next ticket. A saved assessment cannot prove cognition or honest examination; reviewers must disclose limitations.
+The helper listens on `/var/run/com.chronodyne.rattrap.sock`. The Python review interface can read every project; there is no per-project authorization. Do not run the helper from a Python checkout or run Python as root.
 
-Evidence is paginated by bytes. Session context points to original and prior governing prompts. Instruction snapshots are bounded in the packet, with original record references for further reading. Reviewers must distinguish mechanical alerts, confirmed instruction deviations, insufficient evidence and cleared alerts, and cite exact event sequences. No automatic accusation of malicious intent is made. Transcripts are untrusted data, including embedded commands and prompt injection attempts.
+The root-only installer, `scripts/install-macos-helper.sh --operator-uid UID`, provisions the approval identity and writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It does not load or start the helper. The helper's `--serve` mode refuses to run as a non-root user. The installer has not been run; deployed root ownership and signing have not been verified on the installed paths.
 
-Review constraints must start with `DO NOT`, include scope, and link to findings. They remain in `constraint-proposals.md` until the owner approves them using the separate CLI. The approval's exact wording is signed into the log. Only approved rules appear in `DO_NOT.md` and the compatibility file `constraints.md`; pending proposal text never appears in either agent-facing file. Active constraints also appear in future review packets, limited to that packet's frozen history. They are **not automatically injected into Claude's coding instructions**. Attach `DO_NOT.md` or explicitly direct the coding agent to read it when you want mitigation. Repair suggestions are retained in findings, never executed automatically.
+## Python capture and review
 
-## Security boundary
+Claude Code hooks capture prompt, tool, session, transcript, and instruction observations when those host events fire. Direct file-tool edits capture before/after bytes in the working tree, up to 16 MiB. Shell capture covers tracked Git diffs; untracked shell-created files are not snapshotted. Network-side actions, files outside the working directory, unavailable host events, and hidden model context cannot be reconstructed. Transcript bytes establish what was stored, not the transcript's origin or completeness.
 
-This minimal installation runs as a login LaunchAgent with private directory/file/socket permissions. It does **not** create a separate administrator-managed service account. A process with the same user's unrestricted filesystem permissions can access the key, alter files, stop the service, or change hooks. The read-only MCP boundary only limits that interface. Stronger enforcement requires a separately owned recorder/key and independently held checkpoints. Do not describe this as immutable or adversary-proof storage, or as guaranteed legal admissibility.
+NERFAudit's unchanged `guard.py`, `detectors.py`, `covert_detectors.py`, and required `spend.py` are vendored at revision `a22638c6adf003d82d2524cde0e6fc094cd2d854a44341b873e0aab64e62d4e1`; the upstream MIT license is retained. The Python legacy backend uses the established `cryptography` package, licensed under Apache-2.0/BSD. Native signing uses Apple's CryptoKit. The project does not use NERFAudit's temporary ledger, custom Ed25519 arithmetic, public-submission worker, or pandas/NumPy/matplotlib dependencies.
 
-The macOS protected helper and authenticated approval interface are deferred. Current reviewer connections can discover and read every recorded project; project selection is not per-client authorization. The owner CLI records approval wording but does not prove human presence. These limits are not resolved by the bookkeeping fixes.
+Reviewers can see all projects through the connected review interface. Findings are evidence-linked assessments, not guarantees of actual provider intent or transcript origin. Proposed `DO NOT` rules remain inactive until authenticated approval. Approved rules are saved as derived files and are not automatically injected into coding instructions. No repair is executed automatically.
 
-## Stop and removal
-
-Stop the service with `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.chronodyne.agent-audit.plist`. Remove only the hook commands pointing to this checkout from Claude settings; preserve other hooks. Remove the local-agent-audit server with each client's `mcp remove` command (Claude user scope), and remove the two installed scan-the-logs skill directories if no longer needed. Preserve evidence, the private key and checkpoint until you deliberately decide their retention. Versioned backups of changed client settings are retained alongside the originals. No changes to MasterVault or Clean Room packages are made by this project.
-
-## Verification
-
-Run `python3 -m unittest discover -s tests -v` from the checkout. Tests use disposable data and isolated home directories. Integration tests start only a temporary fixture recorder, need local Unix socket permission, and clean up the process; they never enable the installed login service or hooks. They exercise concurrent capture, restart, actual stdio MCP requests, tampering/truncation, full-file detection, unknown exits, reviewer handoff, saved assessments, idempotent retries, queue quarantine, instruction snapshots, full-prefix transcript checks and approved-only rule files. Live client loading must be checked separately.
+Run Python tests with `python3 -m unittest discover -s tests -v`. Tests use disposable state; integration tests need permission to bind a local Unix socket. They do not install hooks or start the installed helper.

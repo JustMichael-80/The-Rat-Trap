@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from . import __version__
 
 DOMAIN = b"local-agent-audit/event/v1\x00"
+NATIVE_DOMAIN = b"local-agent-audit/event/v2\x00"
 MAX_BLOB = 16 * 1024 * 1024
 
 
@@ -24,6 +25,37 @@ def canonical(value):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def record_bytes(record):
+    """Native records sign exact body bytes, avoiding cross-language float/Unicode re-encoding."""
+    return canonical(record.get("_sealed", record))
+
+
+def record_hash(record):
+    return digest(record_bytes(record))
+
+
+def decode_record(envelope, metadata):
+    public = Ed25519PublicKey.from_public_bytes(base64.b64decode(metadata["public_key"], validate=True))
+    if set(envelope) == {"body_b64", "signature"}:
+        raw = base64.b64decode(envelope["body_b64"], validate=True)
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate key in sealed body")
+                result[key] = value
+            return result
+        body = json.loads(raw, object_pairs_hook=unique)
+        public.verify(base64.b64decode(envelope["signature"], validate=True), NATIVE_DOMAIN + raw)
+        if body["schema"] != "agent-audit.event.v2":
+            raise ValueError("Native event schema mismatch")
+        return {"body": body, "signature": envelope["signature"], "_sealed": envelope}
+    if set(envelope) != {"body", "signature"} or envelope["body"]["schema"] != "agent-audit.event.v1":
+        raise ValueError("Unknown sealed record format")
+    public.verify(base64.b64decode(envelope["signature"], validate=True), DOMAIN + canonical(envelope["body"]))
+    return envelope
 
 
 def utc():
@@ -58,7 +90,6 @@ def load_json(path):
 def read_verified(root: Path, anchor: Path | None = None):
     """Verify signatures, all referenced evidence, contiguous sequence, and pinned checkpoint."""
     meta = load_json(root / "identity.json")
-    public = Ed25519PublicKey.from_public_bytes(base64.b64decode(meta["public_key"], validate=True))
     events = []
     previous = "0" * 64
     checked = set()
@@ -66,16 +97,15 @@ def read_verified(root: Path, anchor: Path | None = None):
         for expected, line in enumerate(stream, 1):
             if not line.endswith(b"\n"):
                 raise ValueError("Incomplete log record; preserve the file and inspect it before recovery")
-            record = json.loads(line)
-            body = record["body"]
-            raw = canonical(body)
-            if canonical(record) + b"\n" != line:
+            envelope = json.loads(line)
+            if canonical(envelope) + b"\n" != line:
                 raise ValueError("Noncanonical or altered log bytes")
+            record = decode_record(envelope, meta)
+            body = record["body"]
             if body["seq"] != expected or body["prev_hash"] != previous:
                 raise ValueError("Broken sequence or hash chain")
-            if body["log_id"] != meta["log_id"] or body["schema"] != "agent-audit.event.v1":
+            if body["log_id"] != meta["log_id"]:
                 raise ValueError("Wrong log identity or schema")
-            public.verify(base64.b64decode(record["signature"], validate=True), DOMAIN + raw)
             for sha in body.get("evidence", []):
                 if not isinstance(sha, str) or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
                     raise ValueError("Invalid evidence identifier")
@@ -95,7 +125,7 @@ def read_verified(root: Path, anchor: Path | None = None):
         seq = pin["seq"]
         if not isinstance(seq, int) or seq < 1 or seq > len(events):
             raise ValueError("Log truncated before checkpoint")
-        if digest(canonical(events[seq - 1])) != pin["hash"]:
+        if record_hash(events[seq - 1]) != pin["hash"]:
             raise ValueError("Checkpoint history does not match")
     return meta, events
 
@@ -143,6 +173,9 @@ class Store:
             self._file.close()
         self.lock.close()
 
+    def approve_constraint(self, project, review_seq, proposal_index, approval):
+        raise PermissionError("Legacy stores cannot authorize sensitive actions; the protected macOS helper is required")
+
     def put(self, data: bytes):
         if len(data) > MAX_BLOB:
             raise ValueError("Evidence exceeds 16 MiB; record a capture gap instead")
@@ -160,7 +193,7 @@ class Store:
         if (self.root / "events.jsonl").stat().st_size != self._size:
             raise ValueError("Log size changed outside recorder; refusing to append")
         body = {"schema": "agent-audit.event.v1", "seq": len(self.events) + 1,
-                "prev_hash": digest(canonical(self.events[-1])), "log_id": self.meta["log_id"],
+                "prev_hash": record_hash(self.events[-1]), "log_id": self.meta["log_id"],
                 "captured_utc": utc(), "kind": kind, "project": project, "session": session,
                 "data": data or {}, "evidence": sorted(set(evidence))}
         rec = {"body": body, "signature": base64.b64encode(self.key.sign(DOMAIN + canonical(body))).decode()}
@@ -176,7 +209,7 @@ class Store:
         return body
 
     def checkpoint(self):
-        return {**self.meta, "seq": len(self.events), "hash": digest(canonical(self.events[-1]))}
+        return {**self.meta, "seq": len(self.events), "hash": record_hash(self.events[-1])}
 
     def verify(self):
         meta, events = read_verified(self.root, self.anchor)

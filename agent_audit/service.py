@@ -19,7 +19,8 @@ READ_METHODS = {"review_status", "read_review_packet", "read_event", "read_evide
 
 
 def state_path():
-    return Path(os.environ.get("AGENT_AUDIT_STATE", str(Path.home() / ".local/share/agent-audit"))).expanduser().resolve()
+    folder = "agent-audit" if os.environ.get("AGENT_AUDIT_BACKEND") == "legacy" else "rat-trap"
+    return Path(os.environ.get("AGENT_AUDIT_STATE", str(Path.home() / ".local/share" / folder))).expanduser().resolve()
 
 
 def anchor_path():
@@ -51,7 +52,14 @@ def call(role, method, params=None, root=None, timeout=40):
 
 class Recorder:
     def __init__(self, root, anchor):
-        self.store = Store(root, anchor)
+        backend = os.environ.get("AGENT_AUDIT_BACKEND", "protected")
+        if backend == "protected":
+            from .native import ProtectedStore
+            self.store = ProtectedStore(root)
+        elif backend == "legacy":
+            self.store = Store(root, anchor)
+        else:
+            raise ValueError("Unknown signing backend; refusing an insecure fallback")
         self.capture = Capture(self.store)
         self.reviews = Reviews(self.store)
         # Derived files can always be reconstructed from the signed approvals.
@@ -74,6 +82,8 @@ class Recorder:
         if role == "owner":
             if method == "health":
                 return {"integrity": self.store.verify(), "projects": self.reviews.projects(),
+                        "protected_signer": hasattr(self.store, "client"),
+                        "recording_enabled": getattr(self.store, "recording_enabled", None),
                         "pending_spool": len(list((self.store.root / "spool").glob("*.json"))),
                         "quarantined_spool": len(list((self.store.root / "quarantine").glob("*.json"))),
                         "last_error": json.loads((self.store.root / "health-error.json").read_bytes())

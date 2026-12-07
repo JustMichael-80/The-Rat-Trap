@@ -1,0 +1,42 @@
+# Native macOS authority
+
+The Swift package targets macOS 13 or later and has no external Swift dependencies. Build and stage the helper and approval app with `scripts/build-macos.sh`; artifacts go to `native/dist/`.
+
+The standalone native harness contains 14 protocol/security fixture checks and does not depend on XCTest:
+
+```sh
+swift run --package-path native RatTrapSecurityTests
+```
+
+All 14 checks passed on this Mac. They use software P-256 keys and do not prove Secure Enclave or human authentication behavior.
+
+Build-only app checks, which do not require installation:
+
+```sh
+native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --capabilities
+native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --authentication-test
+```
+
+The authentication self-test opens a human Touch ID or account-password prompt. It uses an ephemeral key, persists no key, and does not approve an operation or start recording. The real prompt test is pending. Development signing is ad-hoc unless `CODESIGN_IDENTITY` is provided; it is not notarization.
+
+## Installation and state
+
+**Installation has not been performed; recording remains off.** The root-only installer is `scripts/install-macos-helper.sh --operator-uid UID`. It installs the root-owned helper and approval app, enrolls the operator, then pipes the enrollment to `RatTrapHelper --provision --operator-uid UID` for a fresh v2 log/key and public metadata. It refuses to replace existing protected state. The helper creates the private store at provisioning time; Python `init` does not create a plaintext user key.
+
+The installer writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It never starts or loads the helper. `RatTrapHelper --serve` requires root. The installed ownership and signing state have not been verified on the deployed paths. The ad-hoc development signer is not notarized.
+
+- Helper: `/Library/PrivilegedHelperTools/com.chronodyne.rattrap`
+- Approval app: `/Library/Application Support/RatTrap/RatTrapApproval.app`
+- Root-owned private ledger and Ed25519 event key: `/Library/Application Support/RatTrap/private`
+- Root-owned public metadata: `/Library/Application Support/RatTrap/public.json`
+- Helper socket: `/var/run/com.chronodyne.rattrap.sock`
+- Inert LaunchDaemon plist: `/Library/LaunchDaemons/com.chronodyne.rattrap.plist`
+- Default unprivileged views: `~/.local/share/rat-trap`
+
+Old user-key history remains under `~/.local/share/agent-audit`. It is preserved, not migrated or retroactively protected. `AGENT_AUDIT_BACKEND=legacy` is explicit offline/fixture compatibility only and has no sensitive-approval or installation fallback.
+
+## Approval boundary
+
+The operator's approval app stores a Secure Enclave P-256 key protected by per-operation `userPresence`. The helper pins the installed app's code-directory hash and checks its peer audit token for live redemption. Signatures bind the nonce, expiry, exact action, and precondition. The two sensitive operations are `approve_constraint` and `set_recording`. There is no rotate/delete endpoint, arbitrary signing, arbitrary file-read, or command-execution method.
+
+The helper alone owns the authoritative log and event-signing key. V2 records preserve the exact canonical body bytes as base64 for signing, avoiding cross-language float/Unicode reserialization differences; the verifier accepts v1 and v2. Once installed, same-account callers may append untrusted events but cannot rewrite protected authority. Root or administrator compromise is outside scope. The Python review interface can read every project; there is no per-project authorization.
