@@ -17,13 +17,13 @@ native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --capabilities
 native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --authentication-test
 ```
 
-The authentication self-test opens a human Touch ID or account-password prompt. It uses an ephemeral key, persists no key, and does not approve an operation or start recording. The real prompt test is pending. Development signing is ad-hoc unless `CODESIGN_IDENTITY` is provided; it is not notarization.
+The authentication self-test opens a human Touch ID or account-password prompt. It uses an ephemeral key, persists no key, and does not approve an operation or start recording. The self-test passed on the development Mac; both authentication routes were not independently tested. Development signing is ad-hoc unless `CODESIGN_IDENTITY` is provided; it is not notarization.
 
 ## Installation and state
 
-**Installation has not been performed; recording remains off.** The root-only installer is `scripts/install-macos-helper.sh --operator-uid UID`. It installs the root-owned helper and approval app, enrolls the operator, then pipes the enrollment to `RatTrapHelper --provision --operator-uid UID` for a fresh v2 log/key and public metadata. It refuses to replace existing protected state. The helper creates the private store at provisioning time; Python `init` does not create a plaintext user key.
+**Installation and 16 live acceptance checks passed on the development Mac; recording remains off.** The root-only installer is `scripts/install-macos-helper.sh --operator-uid UID`. It installs the root-owned helper and approval app, enrolls the operator, then pipes the enrollment to `RatTrapHelper --provision --operator-uid UID` for a fresh v2 log/key and public metadata. It refuses to replace existing protected state. The helper creates the private store at provisioning time; Python `init` does not create a plaintext user key.
 
-The installer writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It never starts or loads the helper. `RatTrapHelper --serve` requires root. The installed ownership and signing state have not been verified on the deployed paths. The ad-hoc development signer is not notarized.
+The installer writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It never starts or loads the helper. `RatTrapHelper --serve` requires root. The installed ownership and authenticated approval boundary were tested on the deployed paths. A synthetic rule was approved through the protected app, its signature verified against the pinned public key, and its corrective file generated. Signing-key reads, capture attempts while off, direct unauthenticated approvals, and duplicate approvals were rejected. No capture hooks were installed; automatic startup remains disabled. The helper was started manually for this test. The ad-hoc development signer is not notarized.
 
 - Helper: `/Library/PrivilegedHelperTools/com.chronodyne.rattrap`
 - Approval app: `/Library/Application Support/RatTrap/RatTrapApproval.app`

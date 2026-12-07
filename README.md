@@ -4,7 +4,7 @@
 
 Local agent-session capture, signed evidence, resumable semantic review, and approved corrective instructions. Rat Trap does not upload or publish data by itself. If you use a cloud reviewer, the chat client may send the evidence it reads to that provider.
 
-**Recording is off by default.** The production recorder uses a root-owned macOS helper. The native helper and approval app have been compiled, but installation has **not** been performed and recording remains off. A real Touch ID or password authorization prompt still needs a human test.
+**Recording is off by default.** The production recorder uses a root-owned macOS helper. The helper and approval app have been installed and tested on the development Mac with recording disabled. Capture hooks and automatic startup remain disabled.
 
 ## Commands
 
@@ -51,7 +51,7 @@ native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --capabilities
 native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --authentication-test
 ```
 
-The authentication self-test requires a human to complete Touch ID or the account-password prompt. It uses an ephemeral key, persists no key, approves no real operation, and does not start recording. This prompt test has not yet been performed. Development builds use ad-hoc signing unless `CODESIGN_IDENTITY` is set; signing is not notarization.
+The authentication self-test requires a human to complete Touch ID or the account-password prompt. It uses an ephemeral key, persists no key, approves no real operation, and does not start recording. The self-test passed on the development Mac, including successful authorization and signature verification. It does not independently establish that both Touch ID and password fallback were exercised. Development builds use ad-hoc signing unless `CODESIGN_IDENTITY` is set; signing is not notarization.
 
 ## Protected authority
 
@@ -63,7 +63,7 @@ Native v2 records preserve the exact canonical body bytes as base64 before signi
 
 The helper listens on `/var/run/com.chronodyne.rattrap.sock`. The Python review interface can read every project; there is no per-project authorization. Do not run the helper from a Python checkout or run Python as root.
 
-The root-only installer, `scripts/install-macos-helper.sh --operator-uid UID`, provisions the approval identity and writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It does not load or start the helper. The helper's `--serve` mode refuses to run as a non-root user. The installer has not been run; deployed root ownership and signing have not been verified on the installed paths.
+The root-only installer, `scripts/install-macos-helper.sh --operator-uid UID`, provisions the approval identity and writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`. It does not load or start the helper. The helper's `--serve` mode refuses to run as a non-root user. Installation and 16 live acceptance checks passed on the development Mac: protected ownership, denial of signing-key reads and capture attempts, rejection of unauthenticated and duplicate approvals, an authenticated synthetic corrective-rule approval, signature verification, and generation of the corrective file. Recording remained disabled throughout. These checks do not certify other Macs or test capture with recording enabled.
 
 ## Python capture and review
 
