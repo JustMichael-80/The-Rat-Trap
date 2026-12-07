@@ -1,0 +1,27 @@
+# Security and privacy
+
+Rat Trap is experimental source alpha software, not a security certification or a guarantee that a captured transcript is complete or authentic. The earlier 0.3.0 helper was installed and exercised on the development Mac with human authorization, disposable capture, review resumption, native restart and preview cancellation. Updated 0.3.1 binaries are built and tested with disposable stores; they have not replaced that installation. Recording remains off. Development signing is ad-hoc and not notarized.
+
+## Data and boundaries
+
+Raw evidence can contain prompts, transcripts, source code, paths, tool input, credentials, and other sensitive material. Protect local stores and backups accordingly. Do not attach raw evidence, keys, or unredacted logs to public issues. A cloud reviewer may receive the evidence its chat client reads.
+
+When deployed, the root-owned helper holds the authoritative event key and v2 log. Sensitive actions use the installed approval app, a pinned code-directory hash, the peer audit token, and per-operation Secure Enclave user-presence signatures bound to the challenge and current preconditions. The 18 native fixture checks use software keys; passing them does not establish Secure Enclave behavior or prove a human completed authentication. The 57 Python checks cover capture/review logic, historical validation and queue behavior, including verification of a real Swift-produced fixture. Six isolated installer transaction checks exercise failure cleanup without modifying system paths. These are not certification of a deployed 0.3.1 installation.
+
+The intended boundary protects the authoritative log against same-account rewrites after installation. Same-account callers may still append untrusted events. Root or administrator compromise is outside scope. Review access currently spans all projects; there is no per-project authorization. A locally captured timestamp is not an external timestamp proof. Rat Trap cannot guarantee actual provider intent, hidden model context, transcript origin, or complete host-event delivery.
+
+Raw event and evidence records are not evicted to satisfy storage limits. Preserve the protected private store when updating or removing binaries. Existing user-key history remains in its original location and is not retroactively protected or migrated.
+
+## Reporting a security concern
+
+No dedicated security email or reporting contact is configured for this source alpha release. Do not publish exploit details or sensitive evidence. If the repository host offers private vulnerability reporting, use that channel; otherwise contact the maintainers privately through an already established channel. Do not include credentials, private keys, or raw user evidence in a report unless a maintainer has arranged a secure transfer.
+
+## Storage and historical data
+
+The native store has a 512 MiB logical-data ceiling, 100,000-record ceiling and 10,000-evidence-file ceiling. Normal writes reserve 4 MiB and 128 records for an authenticated OFF action and require 64 MiB free filesystem space. Pending approvals are capped at 32 normal slots plus one reused OFF slot; challenges are at most 128 KiB and expire after 120 seconds. Expired or already-committed unsigned pending files may be removed; a committed approval's challenge and signature remain in its sealed event. Application budgets do not impose an OS quota on arbitrary files created by the operator, and reserves cannot guarantee writes on a disk filled externally or an already-over-limit legacy store.
+
+New generic events are structurally validated before signing. Invalid historical records are excluded from derived progress and corrective files, with bounded diagnostics; original signed events/evidence remain readable and unmodified. This establishes structural safety, not the truth of a caller's claims. Delayed delivery has a separate 64 MiB/128-file cap and never evicts existing queued evidence. An unavailable recording permission fails closed instead of saving a new payload.
+
+Native preview cancellation was exercised successfully. Cancellation within the macOS authentication sheet and independent tests of both Touch ID and password fallback remain distinct from the successful authorization test. No independent security audit is claimed.
+
+Recording-off gates new native ingestion; it is not data erasure. Previously captured evidence, existing queues, and in-flight data still require explicit retention and privacy handling.

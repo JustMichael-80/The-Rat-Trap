@@ -5,6 +5,8 @@ import Darwin
 public final class Ledger {
     public let root: URL
     public let metadata: [String: Any]
+    private let budget: StorageBudget
+    public var storageLimits: StorageLimits { budget.limits }
     private let key: Curve25519.Signing.PrivateKey
     private let lockFD: Int32
     private let logFD: Int32
@@ -15,7 +17,7 @@ public final class Ledger {
     public var recordingEnabled: Bool { bodies.last(where: { $0["kind"] as? String == "recording_changed" }).flatMap { ($0["data"] as? [String: Any])?["enabled"] as? Bool } ?? false }
     public var checkpoint: [String: Any] { metadata.merging(["seq": records.count, "hash": headHash, "recording_enabled": recordingEnabled]) { _, new in new } }
 
-    public static func create(at root: URL) throws -> Ledger {
+    public static func create(at root: URL, limits: StorageLimits = StorageLimits()) throws -> Ledger {
         guard !FileManager.default.fileExists(atPath: root.path) else { throw TrapError.invalid("Refusing to replace an existing protected store") }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         // Reject inherited grants before any private key bytes exist, including during provisioning.
@@ -23,12 +25,12 @@ public final class Ledger {
         try FileManager.default.createDirectory(at: root.appendingPathComponent("evidence"), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         try FileManager.default.createDirectory(at: root.appendingPathComponent("pending"), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let key = Curve25519.Signing.PrivateKey()
-        let meta: [String: Any] = ["log_id": UUID().uuidString.lowercased(), "public_key": key.publicKey.rawRepresentation.base64EncodedString(), "created_utc": now(), "format": 2]
+        let meta: [String: Any] = ["log_id": UUID().uuidString.lowercased(), "public_key": key.publicKey.rawRepresentation.base64EncodedString(), "created_utc": now(), "format": 2, "storage_limits": limits.dictionary]
         try secureWrite(root.appendingPathComponent("signing.key"), key.rawRepresentation)
         try secureWrite(root.appendingPathComponent("identity.json"), json(meta))
         try secureWrite(root.appendingPathComponent("events.jsonl"), Data())
         let ledger = try Ledger(at: root, allowEmpty: true)
-        _ = try ledger.commit(kind: "genesis", project: "", session: "", data: ["version": "0.3.0", "recording_enabled": false], evidence: [])
+        _ = try ledger.commit(kind: "genesis", project: "", session: "", data: ["version": "0.3.1", "recording_enabled": false], evidence: [])
         return ledger
     }
     public init(at root: URL, allowEmpty: Bool = false) throws {
@@ -36,6 +38,7 @@ public final class Ledger {
         metadata = try object(Data(contentsOf: root.appendingPathComponent("identity.json")))
         guard let id = metadata["log_id"] as? String, UUID(uuidString: id) != nil,
               metadata["public_key"] is String, try integer(metadata["format"]) == 2 else { throw TrapError.invalid("Invalid protected identity") }
+        budget = try StorageBudget(root: root, limits: metadata["storage_limits"] == nil ? StorageLimits() : StorageLimits.decode(metadata["storage_limits"]))
         key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(contentsOf: root.appendingPathComponent("signing.key")))
         guard key.publicKey.rawRepresentation.base64EncodedString() == metadata["public_key"] as? String else { throw TrapError.invalid("Signer identity mismatch") }
         lockFD = open(root.appendingPathComponent("writer.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
@@ -77,7 +80,11 @@ public final class Ledger {
         guard data.count <= 16 * 1024 * 1024 else { throw TrapError.invalid("Evidence exceeds 16 MiB") }
         let hash = sha(data), path = root.appendingPathComponent("evidence/" + sha(data))
         if FileManager.default.fileExists(atPath: path.path) { _ = try readEvidence(hash) }
-        else { try secureWrite(path, data) }
+        else {
+            guard budget.evidenceCount < storageLimits.evidenceFiles else { throw TrapError.invalid("Protected evidence file limit reached") }
+            try budget.check(data.count, records:records.count)
+            try secureWrite(path, data); budget.added(data.count); budget.addedEvidence()
+        }
         return hash
     }
     public func readEvidence(_ value: String) throws -> Data {
@@ -99,6 +106,11 @@ public final class Ledger {
               let data = params["data"] as? [String: Any], let evidence = params["evidence"] as? [String] else {
             throw TrapError.invalid("Event requires project/session strings, a data object and an evidence array")
         }
+        try validateEvent(kind:kind,project:project,session:session,data:data,evidence:evidence,head:records.count)
+        if ["review_opened","review_completed"].contains(kind) {
+            let through = try integer(data["through_seq"])
+            guard data["through_hash"] as? String == sha(try json(records[through-1])) else { throw TrapError.invalid("Review snapshot hash mismatch") }
+        }
         return try commit(kind: kind, project: project, session: session, data: data, evidence: evidence)
     }
     func commit(kind: String, project: String, session: String, data: [String: Any], evidence: [String]) throws -> [String: String] {
@@ -112,12 +124,54 @@ public final class Ledger {
         guard bodyBytes.count <= 20 * 1024 * 1024 else { throw TrapError.invalid("Event exceeds limit") }
         let envelope = ["body_b64": bodyBytes.base64EncodedString(), "signature": try key.signature(for: eventDomain + bodyBytes).base64EncodedString()]
         let line = try json(envelope) + Data([10])
+        let emergency = kind == "recording_changed" && (data["enabled"] as? Bool) == false
+        // Reserve room for the new checkpoint and its temporary replacement too.
+        let oldCheckpoint = root.appendingPathComponent("checkpoint.json")
+        let oldSize = (try? oldCheckpoint.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+        try budget.check(line.count + 16384, records:records.count, addingRecord:true, emergency:emergency)
         try writeAll(logFD, line)
         guard fsync(logFD) == 0 else { throw POSIXError(.EIO) }
         records.append(envelope); bodies.append(body)
         currentHash = sha(line.dropLast())
-        try secureWrite(root.appendingPathComponent("checkpoint.json"), json(checkpoint))
+        let pin = try json(checkpoint)
+        try secureWrite(oldCheckpoint, pin)
+        budget.added(line.count + pin.count - oldSize)
         return envelope
+    }
+    public func saveChallenge(id: String, raw: Data, emergency: Bool, at date: Date) throws -> Data {
+        guard raw.count <= 128*1024 else { throw TrapError.invalid("Approval challenge exceeds 128 KiB") }
+        let folder = root.appendingPathComponent("pending")
+        let files = try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.fileSizeKey])
+        var count = 0
+        for file in files {
+            if file.lastPathComponent.hasPrefix(".write-"), UUID(uuidString:String(file.lastPathComponent.dropFirst(7))) != nil {
+                // An interrupted atomic pending write is unsigned scratch, never a sealed event.
+                let size = try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+                try FileManager.default.removeItem(at:file); budget.removed(size)
+                continue
+            }
+            guard file.pathExtension == "json", UUID(uuidString:file.deletingPathExtension().lastPathComponent) != nil else { throw TrapError.invalid("Unexpected pending approval file") }
+            let bytes = try Data(contentsOf:file), value = try object(bytes)
+            guard let expiry = value["expires_at"] as? Double else { throw TrapError.invalid("Invalid pending approval expiry") }
+            let committed = bodies.contains { body in
+                ((body["data"] as? [String:Any])?["authentication"] as? [String:Any])?["challenge_id"] as? String == file.deletingPathExtension().lastPathComponent
+            }
+            let event = value["event"] as? [String:Any] ?? [:]
+            let payload = event["data"] as? [String:Any] ?? [:]
+            let stop = value["operation"] as? String == "set_recording" && payload["enabled"] as? Bool == false
+            let obsoleteStop = stop && payload["previous_enabled"] as? Bool != recordingEnabled
+            if expiry < date.timeIntervalSince1970 || committed || obsoleteStop {
+                // Signed approval events retain the complete challenge and signature.
+                try FileManager.default.removeItem(at:file); budget.removed(bytes.count)
+            } else {
+                if emergency && stop { return bytes } // Reuse the bounded OFF slot; never reauthorize another action.
+                count += 1
+            }
+        }
+        guard count < storageLimits.pending + (emergency ? 1 : 0) else { throw TrapError.invalid("Pending approval limit reached; wait for challenges to expire") }
+        try budget.check(raw.count,records:records.count,emergency:emergency)
+        try secureWrite(folder.appendingPathComponent(id+".json"),raw); budget.added(raw.count)
+        return raw
     }
     public func page(after: Int, limit: Int) throws -> [[String: String]] {
         guard after >= 0, after <= records.count, limit >= 1, limit <= 100 else { throw TrapError.invalid("Invalid event range") }

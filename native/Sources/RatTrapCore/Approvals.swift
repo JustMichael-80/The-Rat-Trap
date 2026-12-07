@@ -31,6 +31,8 @@ public final class ApprovalAuthority {
                        (d["review_seq"] as? NSNumber)?.intValue == reviewSeq && (d["proposal_index"] as? NSNumber)?.intValue == index
             }) else { throw TrapError.invalid("Constraint already approved") }
             var proposal = proposals[index]
+            try validateEvent(kind:"review_completed", project:project, session:review["session"] as? String ?? "",
+                              data:data, evidence:review["evidence"] as? [String] ?? [], head:reviewSeq-1)
             guard let rule = proposal["rule"] as? String, rule.hasPrefix("DO NOT "), proposal["scope"] is String,
                   proposal["finding_ids"] is [String] else { throw TrapError.invalid("Malformed authoritative proposal") }
             proposal["status"] = "active"; proposal["review_seq"] = reviewSeq; proposal["proposal_index"] = index; proposal["approval_exact"] = text
@@ -53,8 +55,9 @@ public final class ApprovalAuthority {
                                       "expires_at": date.addingTimeInterval(120).timeIntervalSince1970,
                                       "operation": operation, "event": event, "request": params]
         let raw = try json(challenge)
-        try secureWrite(try pendingPath(id), raw)
-        return ["challenge_id": id, "challenge_b64": raw.base64EncodedString(), "challenge_sha256": sha(raw)]
+        let stored = try ledger.saveChallenge(id:id, raw:raw, emergency:operation == "set_recording" && (params["enabled"] as? Bool) == false, at:date)
+        let accepted = try object(stored)
+        return ["challenge_id": accepted["challenge_id"]!, "challenge_b64": stored.base64EncodedString(), "challenge_sha256": sha(stored)]
     }
     public func challenge(_ id: String, at date: Date = Date()) throws -> [String: Any] {
         let path = try pendingPath(id)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import fcntl
 import os
 import selectors
 import signal
@@ -29,6 +30,26 @@ def anchor_path():
 
 def health(root, error):
     atomic_write(root / "health-error.json", canonical({"recorded_utc": utc(), "error": str(error)}) + b"\n")
+
+
+def queue_delivery(root, data, *, max_bytes=64 * 1024 * 1024, max_files=128):
+    """Bound delayed-delivery storage; never evict or overwrite existing evidence."""
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (root / ".spool-budget.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        directory = root / "spool"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        files = list(directory.glob("*.json"))
+        if any(p.is_symlink() or not p.is_file() for p in files):
+            raise ValueError("Unsafe delayed-delivery queue entry")
+        path = directory / (digest(data) + ".json")
+        if path.exists():
+            if path.read_bytes() != data:
+                raise ValueError("Queued evidence differs from its digest")
+            return
+        if len(files) >= max_files or sum(p.stat().st_size for p in files) + len(data) > max_bytes:
+            raise ValueError("Delayed-delivery storage limit reached; incoming payload was not saved")
+        atomic_write(path, data)
 
 
 def call(role, method, params=None, root=None, timeout=40):
@@ -206,7 +227,7 @@ class Recorder:
                             request = json.loads(raw)
                             result = self.dispatch(key.data, request["method"], request.get("params", {}))
                             response = {"result": result}
-                        except (ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError) as exc:
+                        except (ValueError, KeyError, TypeError, IndexError, PermissionError, json.JSONDecodeError) as exc:
                             response = {"error": str(exc)}
                         # Write/storage/integrity failures are fatal: launchd restarts only after verification.
                         try:
@@ -264,7 +285,12 @@ def hook():
                 return 1
         queued = {"queued_utc": utc(), "payload": payload, "source_event_id": source_event_id}
         data = canonical(queued)
-        atomic_write(root / "spool" / (digest(data) + ".json"), data)
+        try:
+            queue_delivery(root, data)
+        except (OSError, ValueError) as queue_error:
+            health(root, queue_error)
+            print("Agent Audit capture gap: delayed-delivery storage unavailable; payload not saved", file=sys.stderr)
+            return 1
         health(root, exc)
         print("Agent Audit delivery delayed; evidence queued locally. Check agent-audit health.", file=sys.stderr)
         return 1

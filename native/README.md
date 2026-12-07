@@ -2,13 +2,13 @@
 
 The Swift package targets macOS 13 or later and has no external Swift dependencies. Build and stage the helper and approval app with `scripts/build-macos.sh`; artifacts go to `native/dist/`.
 
-The standalone native harness contains 14 protocol/security fixture checks and does not depend on XCTest:
+The standalone native harness contains 18 protocol/security fixture checks and does not depend on XCTest:
 
 ```sh
 swift run --package-path native RatTrapSecurityTests
 ```
 
-All 14 checks passed on this Mac. They use software P-256 keys and do not prove Secure Enclave or human authentication behavior.
+All 18 checks passed on this Mac. They use software P-256 keys and do not prove Secure Enclave or human authentication behavior.
 
 Build-only app checks, which do not require installation:
 
@@ -44,3 +44,9 @@ The helper alone owns the authoritative log and event-signing key. V2 records pr
 ## Recovery and disposable capture
 
 A disposable project exercised authenticated enable/disable, exact before/after evidence reads, separate fresh MCP review clients, saved-page resumption across recorder restart, and post-disable refusal without queuing payloads. Native helper restart preserved its identity, sealed head, completed review progress and existing approvals. Recording was restored to off; no global capture integration was installed. These client fixtures do not assess independent model reasoning. Interactive cancellation is a separate check.
+
+## Release candidate hardening
+
+The 0.3.1 source candidate validates generic payloads and review snapshot hashes before signing. Storage budgets persist in the protected identity; existing identities without a budget use the built-in defaults. Pending files may expire, but sealed log records and evidence are never automatically removed. OFF uses reserved byte/record capacity and a reused pending slot. The reserve cannot compensate for an externally exhausted filesystem or an already-over-limit legacy store; stop the helper and arrange evidence-preserving maintenance in that case.
+
+The new native fixture checks cover malformed payloads, byte/record/evidence limits, deduplication, pending-count caps, challenge expiry cleanup, reserved OFF capacity, and persisted budgets/evidence counts after reopening. These fixture keys are software keys, not proof of a new hardware authorization or a deployed upgrade. See [operations](../docs/operations.md) and [release notes](../docs/release-0.3.1.md).

@@ -36,13 +36,13 @@ Build and stage the helper and approval app with:
 scripts/build-macos.sh
 ```
 
-Run the 14 native protocol/security fixture checks with SwiftPM's executable runner (there is no XCTest dependency):
+Run the 18 native protocol/security fixture checks with SwiftPM's executable runner (there is no XCTest dependency):
 
 ```sh
 swift run --package-path native RatTrapSecurityTests
 ```
 
-All 14 standalone checks have passed on this Mac. They use software P-256 fixtures and do not prove Secure Enclave or human authentication behavior.
+All 18 standalone checks have passed on this Mac. They use software P-256 fixtures and do not prove Secure Enclave or human authentication behavior.
 
 These build-only app commands do not require installation:
 
@@ -77,6 +77,16 @@ Run Python tests with `python3 -m unittest discover -s tests -v`. Tests use disp
 
 ## Disposable-project validation
 
-The Python regression suite passed 49 checks on the development Mac. Live recording tests found and fixed a protected-store snapshot compatibility issue and disabled-hook queue behavior. Protected hooks now check recording permission before reading payloads and before queuing failed delivery; unavailable permission fails closed. The recorder rejects disabled capture before processing it and leaves pending spool data untouched while disabled.
+The Python regression suite passed 57 checks on the development Mac. Live recording tests found and fixed a protected-store snapshot compatibility issue and disabled-hook queue behavior. Protected hooks now check recording permission before reading payloads and before queuing failed delivery; unavailable permission fails closed. The recorder rejects disabled capture before processing it and leaves pending spool data untouched while disabled.
 
-Fresh-reviewer tests used separate MCP client processes with synthetic assessments. They verify saved progress and read-only evidence access, not the quality of an independent model’s semantic judgment. Interactive cancellation checks are tracked separately from successful authorization.
+Fresh-reviewer tests used separate MCP client processes with synthetic assessments. They verify saved progress and read-only evidence access, not the quality of an independent model’s semantic judgment. Native preview cancellation was also tested: no approval or signed-log change was committed. Cancellation at the macOS authentication sheet and both authentication routes remain separate checks.
+
+## Release status and operations
+
+Version 0.3.1 is an experimental source release candidate, kept private pending owner review. The updated binaries were built and tested on the development Mac using disposable stores; the previously installed helper has not been replaced. Ad-hoc signatures do not provide notarization or a verified publisher identity.
+
+See [security and privacy](SECURITY.md), [installation, recovery and evidence-preserving removal](docs/operations.md), and [0.3.1 release notes](docs/release-0.3.1.md). Signed records remain unmodified when malformed historical records are excluded from derived views; diagnostics identify those records, and raw reads remain available. New generic events are validated before signing.
+
+Protected storage defaults to 512 MiB of logical private-file data, 100,000 records and 10,000 evidence files. Normal writes leave 4 MiB and 128 record slots reserved for an authenticated recording-off action, and require at least 64 MiB free disk space. Pending challenges are limited to 32 plus one reused off-only slot, each at most 128 KiB; expired and already-committed unsigned challenge files are pruned on preparation. Signed approval events retain the challenge and signature. Existing signed logs/evidence are never evicted. Legacy stores without explicit limits use these defaults when opened by the new helper.
+
+The unprivileged delayed-delivery queue is separately bounded to 64 MiB and 128 files. A full queue reports a capture gap without overwriting or discarding existing queued evidence. Invalid or unavailable recording permission prevents payload persistence. These are application-level limits, not an operating-system quota on other files a same-account process could create.

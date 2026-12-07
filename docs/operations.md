@@ -1,0 +1,74 @@
+# Operations
+
+Rat Trap is experimental source alpha. Version 0.3.1 passed 18 native fixture checks, 57 Python checks and six isolated installer transaction checks on the development Mac. Its updated binaries have not been installed. The earlier 0.3.0 installation passed live human-authenticated approval, disposable capture/review, restart and native-preview cancellation checks. Recording remains off. Ad-hoc development signatures are not notarization.
+
+## Build and local checks
+
+Build artifacts only:
+
+```sh
+scripts/build-macos.sh
+```
+
+Run the standalone native protocol/format/authority harness:
+
+```sh
+swift run --package-path native RatTrapSecurityTests
+```
+
+Inspect platform authentication capability or run the ephemeral authentication prompt:
+
+```sh
+native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --capabilities
+native/dist/RatTrapApproval.app/Contents/MacOS/RatTrapApproval --authentication-test
+```
+
+The self-test requires a human and uses a temporary Secure Enclave key. It persists no key, changes no permission, and does not start recording. It does not require installation.
+
+## Installation and activation
+
+The root-only installer is `scripts/install-macos-helper.sh --operator-uid UID`. It verifies staged hashes and strict code signatures, installs the root-owned helper/app, enrolls the operator, and asks `RatTrapHelper --provision` to create a fresh v2 log/key and public metadata. Provisioning starts with recording off. The installer writes a LaunchDaemon plist with `Disabled=true`, `RunAtLoad=false`, and `KeepAlive=false`; it does not load or start the helper. The helper's `--serve` mode refuses non-root execution.
+
+For an already provisioned, compatible installation, the manual foreground helper procedure tested on the development Mac is:
+
+```sh
+sudo /Library/PrivilegedHelperTools/com.chronodyne.rattrap --serve
+```
+
+Leave that Terminal open. Control-C stops the foreground helper. The helper alone does not turn recording on or install hooks. Do not treat a successful build or provisioning as an active recorder. To activate capture deliberately, from a second Terminal:
+
+1. Run `python3 run.py native-status` to inspect helper status.
+2. Run `python3 run.py recording-permission --enable` and complete the protected app's human authorization prompt. This changes helper recording permission only; it does not install hooks.
+3. Run `python3 run.py install` to install the unprivileged capture service and client hooks/integrations. This command requires both the live helper and authenticated enabled permission.
+
+To turn recording off, use `python3 run.py recording-permission --disable` and complete the approval prompt. This does not remove hooks. The live checks above apply to 0.3.0. The 0.3.1 installer changes have been tested in isolated fixtures, not by reinstalling over the existing protected state.
+
+## Interrupted enrollment recovery
+
+Enrollment happens before provisioning. If the operator cancels or enrollment exits before the helper receives a provisioning request, the install transaction removes only binaries, app bundle, plist, and directories this attempt created. It refuses to replace any existing installation or protected state.
+
+For a process interruption with a valid root-owned journal, an administrator may run:
+
+```sh
+sudo scripts/install-macos-helper.sh --recover-unprovisioned
+```
+
+Recovery proceeds only when the journal says provisioning was not attempted and no private store, public config, or helper socket exists. It removes only paths named by that journal and removes directories only when empty. If provisioning was attempted, its outcome is uncertain, or private/public state exists, recovery refuses and preserves all files and evidence for manual inspection. Never delete or replace the private ledger, signing key, `public.json`, or evidence as a recovery step.
+
+## Updates and removal
+
+There is no automatic updater, migration, or uninstaller. The installer refuses to replace existing binaries or provisioned configuration; do not rerun it as an upgrade. Existing user-key history remains at `~/.local/share/agent-audit`; it is not migrated or converted to protected history.
+
+Before any manual update or removal, an administrator must verify whether the exact RatTrap LaunchDaemon is loaded and stop only that service using the machine's approved service procedure. Confirm the helper process is no longer running. Preserve `/Library/Application Support/RatTrap/private` and `/Library/Application Support/RatTrap/public.json` as authoritative state, with a separately protected backup if retention requires one. Remove only the verified RatTrap helper binary, approval app, and plist when the service is stopped. Treat deletion of private state or evidence as a separate, explicit retention decision. No manual update/removal procedure has been tested.
+
+## Evidence-preserving removal procedure
+
+This is a manual administrator procedure, not an automated uninstaller, and was not executed during release testing:
+
+1. While the helper is available, authenticate `python3 run.py recording-permission --disable` and confirm `native-status` reports false. Do not enable recording to remove the app.
+2. Inspect the Claude and Codex configuration files and remove only the Rat Trap hook/MCP entries, keeping unrelated entries and configuration backups. Stop the foreground Python test recorder if one exists. If the user LaunchAgent is loaded, unload only `gui/UID/com.chronodyne.agent-audit` with `launchctl bootout`, then remove its exact plist at `~/Library/LaunchAgents/com.chronodyne.agent-audit.plist`.
+3. Stop the foreground native helper with Control-C. If it was separately loaded as a LaunchDaemon, inspect and unload only `system/com.chronodyne.rattrap` with `sudo launchctl bootout`. Verify no Rat Trap helper is running before removing executables.
+4. Preserve `/Library/Application Support/RatTrap/private` and `/Library/Application Support/RatTrap/public.json` intact. Protect any backup with equivalent ownership/access controls; do not place signing keys or raw evidence in Git, a public issue or an unprotected cloud folder. Preserve independently exported checkpoints and any legacy store, queue/quarantine data and per-user approval-key reference as well.
+5. Remove only the verified helper executable `/Library/PrivilegedHelperTools/com.chronodyne.rattrap`, app bundle `/Library/Application Support/RatTrap/RatTrapApproval.app`, and plist `/Library/LaunchDaemons/com.chronodyne.rattrap.plist`. Never recursively remove the RatTrap support directory as an uninstall shortcut.
+
+A later reinstall will intentionally refuse the preserved state until an explicit maintenance/migration procedure is reviewed. Rebuilding changes code identity: do not manually bypass the pinned approval-app hash or replace keys to force an update. Automatic upgrades, migration and key rotation are not implemented.

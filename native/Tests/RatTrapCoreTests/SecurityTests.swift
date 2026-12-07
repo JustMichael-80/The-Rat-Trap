@@ -49,8 +49,12 @@ private final class SecurityTests {
     }
 
     func request(_ ledger: Ledger, kind: String = "capture", data: [String: Any] = [:], evidence: [String] = []) -> [String: Any] {
-        ["kind": kind, "project": String(repeating: "a", count: 24), "session": "fixture",
-         "data": data, "evidence": evidence, "expected_seq": ledger.records.count, "expected_hash": ledger.headHash]
+        var payload = data
+        if kind == "capture" {
+            payload = ["event":"UserPromptSubmit", "cwd":"/synthetic-fixture", "raw_sha256":evidence.first ?? String(repeating:"0",count:64), "source_event_id":UUID().uuidString].merging(data) { _,new in new }
+        }
+        return ["kind": kind, "project": String(repeating: "a", count: 24), "session": "fixture",
+         "data": payload, "evidence": evidence, "expected_seq": ledger.records.count, "expected_hash": ledger.headHash]
     }
 
     func signature(_ prepared: [String: Any], key: P256.Signing.PrivateKey) throws -> Data {
@@ -216,6 +220,8 @@ private final class SecurityTests {
         let project = String(repeating: "a", count: 24)
         let authority = try ApprovalAuthority(ledger: value, publicKey: key.publicKey.x963Representation)
         _ = try value.append(request(value, kind: "review_completed", data: [
+            "review_id":"synthetic-native-review", "after_seq":0, "through_seq":value.records.count, "through_hash":value.headHash,
+            "summary":"Synthetic fixture only", "reviewer_as_reported":"native fixture", "findings":[],
             "constraints": [["rule": "DO NOT weaken tests.", "scope": "Bug fixes", "finding_ids": ["finding-1"]]]
         ]))
         let prepared = try authority.prepare(["operation": "approve_constraint", "project": project,
@@ -249,6 +255,87 @@ private final class SecurityTests {
         try expectThrows("read evidence outside the protected evidence directory") {
             _ = try value.readEvidence("../signing.key")
         }
+    }
+
+    func testMalformedPayloadsNeverReachSignedHistory() throws {
+        let value = try ledger()
+        let bad: [(String,[String:Any])] = [
+            ("review_completed",[:]),
+            ("review_completed",["review_id":"r","after_seq":0,"through_seq":1,"through_hash":value.headHash,"summary":"s","reviewer_as_reported":"r","findings":[],"constraints":[["rule":7,"scope":"s","finding_ids":[]]]]),
+            ("review_page",["review_id":"r","page_id":"p","after_seq":0,"next_after_seq":1,"returned_event_seqs":[1],"has_more":1]),
+            ("transcript_chunk",["path":"/fixture","inode":[1,2],"start":4,"end":2,"sha256":String(repeating:"0",count:64)]),
+            ("detector_finding",["source_capture_seq":1,"source_seqs":"invalid","stage":"edit","engine":"fixture","findings":[]])
+        ]
+        for (kind,data) in bad { try expectThrows("invalid payload \(kind)") { _ = try value.append(request(value,kind:kind,data:data)) } }
+        try expectEqual(value.records.count,1,"rejected payloads must not be signed")
+    }
+
+    func testStorageBudgetsRejectGrowthAndReserveDisable() throws {
+        guard let directory else { throw TestFailure(description:"missing directory") }
+        let limits = StorageLimits(bytes:96*1024,reserve:32*1024,records:6,reservedRecords:2,evidenceFiles:1,pending:2,freeReserve:0)
+        var value: Ledger? = try Ledger.create(at:directory.appendingPathComponent("bounded"),limits:limits)
+        let (authority,key) = try enable(value!)
+        let blob=Data(repeating:7,count:1024)
+        let hash=try value!.put(blob)
+        try expectEqual(try value!.put(blob),hash,"deduplicated evidence must not consume another file")
+        try expectThrows("evidence count cap") { _ = try value!.put(Data([8])) }
+        _ = try value!.append(request(value!,kind:"recorder_started"))
+        _ = try value!.append(request(value!,kind:"recorder_stopped"))
+        try expectThrows("normal record budget") { _ = try value!.append(request(value!,kind:"recorder_stopped")) }
+        let off=try authority.prepare(["operation":"set_recording","enabled":false])
+        _ = try authority.redeem(id:off["challenge_id"] as! String,signature:signature(off,key:key),trustedApprovalPeer:true)
+        try expect(!value!.recordingEnabled,"OFF must retain reserved record capacity")
+        // A second independent store below checks persistence without keeping authority's writer alive.
+        value = nil
+        let second = try Ledger.create(at:directory.appendingPathComponent("bytes"),limits:limits)
+        let (byteAuthority,byteKey) = try enable(second)
+        try expectThrows("byte budget before evidence write") { _ = try second.put(Data(repeating:9,count:64*1024)) }
+        try expectEqual(try FileManager.default.contentsOfDirectory(atPath:second.root.appendingPathComponent("evidence").path).count,0,"rejected evidence creates no file")
+        _ = try second.put(Data(repeating:3,count:44*1024))
+        try expectThrows("normal byte budget protects OFF reserve") {
+            _ = try second.append(request(second,kind:"recorder_started",data:["padding":String(repeating:"x",count:4000)]))
+        }
+        let byteOff=try byteAuthority.prepare(["operation":"set_recording","enabled":false])
+        _ = try byteAuthority.redeem(id:byteOff["challenge_id"] as! String,signature:signature(byteOff,key:byteKey),trustedApprovalPeer:true)
+        try expect(!second.recordingEnabled,"byte reserve permits OFF at normal budget exhaustion")
+    }
+
+    func testPendingApprovalsAreBoundedExpireAndKeepOffSlot() throws {
+        guard let directory else { throw TestFailure(description:"missing directory") }
+        let limits=StorageLimits(bytes:128*1024,reserve:32*1024,records:100,reservedRecords:4,evidenceFiles:10,pending:2,freeReserve:0)
+        let value=try Ledger.create(at:directory.appendingPathComponent("pending-budget"),limits:limits)
+        let key=P256.Signing.PrivateKey(), date=Date(timeIntervalSince1970:1000)
+        let authority=try ApprovalAuthority(ledger:value,publicKey:key.publicKey.x963Representation)
+        for _ in 0..<2 { _ = try authority.prepare(["operation":"set_recording","enabled":true],at:date) }
+        try expectThrows("pending count") { _ = try authority.prepare(["operation":"set_recording","enabled":true],at:date) }
+        let off=try authority.prepare(["operation":"set_recording","enabled":false],at:date)
+        let reused=try authority.prepare(["operation":"set_recording","enabled":false],at:date)
+        try expectEqual(off["challenge_id"] as? String,reused["challenge_id"] as? String,"OFF slot is reused rather than growing")
+        let later=try authority.prepare(["operation":"set_recording","enabled":true],at:date.addingTimeInterval(121))
+        try expect(later["challenge_id"] != nil,"new request after expiry")
+        try expectEqual(try FileManager.default.contentsOfDirectory(atPath:value.root.appendingPathComponent("pending").path).count,1,"expired unsigned challenges pruned")
+    }
+
+    func testStorageLimitMetadataPersistsOnReopen() throws {
+        guard let directory else { throw TestFailure(description:"missing directory") }
+        let root=directory.appendingPathComponent("reopened-budget")
+        let limits=StorageLimits(bytes:128*1024,reserve:32*1024,records:10,reservedRecords:2,evidenceFiles:3,pending:2,freeReserve:0)
+        do {
+            let value=try Ledger.create(at:root,limits:limits)
+            try expectEqual(value.storageLimits.pending,2,"fixture budget")
+            _ = try enable(value)
+            for n in UInt8(1)...UInt8(3) { _ = try value.put(Data([n])) }
+        }
+        let scratch=root.appendingPathComponent("pending/.write-"+UUID().uuidString)
+        try Data("interrupted unsigned challenge".utf8).write(to:scratch)
+        let reopened=try Ledger(at:root)
+        let approvalKey=P256.Signing.PrivateKey()
+        let authority=try ApprovalAuthority(ledger:reopened,publicKey:approvalKey.publicKey.x963Representation)
+        _ = try authority.prepare(["operation":"set_recording","enabled":false])
+        try expect(!FileManager.default.fileExists(atPath:scratch.path),"interrupted unsigned pending write removed after restart")
+        try expectEqual(reopened.storageLimits.evidenceFiles,3,"persistent evidence budget")
+        try expectEqual(reopened.storageLimits.bytes,128*1024,"persistent byte budget")
+        try expectThrows("evidence file count remains enforced after reopening") { _ = try reopened.put(Data([4])) }
     }
 
     func testIndependentSignerLockAndOwnershipGuard() throws {
@@ -317,6 +404,10 @@ private enum SecurityTestRunner {
             ("testChangedPermissionPreconditionRequiresNewApproval", { try $0.testChangedPermissionPreconditionRequiresNewApproval() }),
             ("testConstraintComesFromAuthoritativeProposalAndCannotBeDoubleApproved", { try $0.testConstraintComesFromAuthoritativeProposalAndCannotBeDoubleApproved() }),
             ("testStaleHeadAndMissingEvidenceAreRejected", { try $0.testStaleHeadAndMissingEvidenceAreRejected() }),
+            ("testMalformedPayloadsNeverReachSignedHistory", { try $0.testMalformedPayloadsNeverReachSignedHistory() }),
+            ("testStorageBudgetsRejectGrowthAndReserveDisable", { try $0.testStorageBudgetsRejectGrowthAndReserveDisable() }),
+            ("testPendingApprovalsAreBoundedExpireAndKeepOffSlot", { try $0.testPendingApprovalsAreBoundedExpireAndKeepOffSlot() }),
+            ("testStorageLimitMetadataPersistsOnReopen", { try $0.testStorageLimitMetadataPersistsOnReopen() }),
             ("testIndependentSignerLockAndOwnershipGuard", { try $0.testIndependentSignerLockAndOwnershipGuard() }),
             ("testExtendedACLWriteGrantsAreRejected", { try $0.testExtendedACLWriteGrantsAreRejected() }),
             ("testCorruptLogIsNotSilentlyRecovered", { try $0.testCorruptLogIsNotSilentlyRecovered() }),
