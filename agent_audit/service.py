@@ -10,9 +10,9 @@ import sys
 import traceback
 from pathlib import Path
 
-from .capture import Capture
+from .capture import Capture, CaptureValidationError, project_id
 from .review import Reviews
-from .seal import MAX_BLOB, Store, atomic_write, canonical, utc
+from .seal import MAX_BLOB, Store, atomic_write, canonical, digest, utc
 
 MAX_REQUEST = 20 * 1024 * 1024
 READ_METHODS = {"review_status", "read_review_packet", "read_event", "read_evidence"}
@@ -61,20 +61,21 @@ class Recorder:
 
     def dispatch(self, role, method, params):
         if role == "capture" and method == "record":
-            result = self.capture.accept(params["payload"])
+            result = self.capture.accept(params["payload"], source_event_id=params.get("source_event_id"))
             path = self.store.root / "projects" / result["project"] / "constraints.md"
             if not path.exists():
                 self.reviews.render_constraints(result["project"])
             return result
-        if role == "review" and method in READ_METHODS | {"submit_review"}:
+        if role == "review" and method in READ_METHODS | {"submit_review", "submit_review_page"}:
             mapping = {"review_status": self.reviews.status, "read_review_packet": self.reviews.packet,
                        "read_event": self.reviews.event, "read_evidence": self.reviews.evidence,
-                       "submit_review": self.reviews.submit}
+                       "submit_review": self.reviews.submit, "submit_review_page": self.reviews.assess_page}
             return mapping[method](**params)
         if role == "owner":
             if method == "health":
                 return {"integrity": self.store.verify(), "projects": self.reviews.projects(),
                         "pending_spool": len(list((self.store.root / "spool").glob("*.json"))),
+                        "quarantined_spool": len(list((self.store.root / "quarantine").glob("*.json"))),
                         "last_error": json.loads((self.store.root / "health-error.json").read_bytes())
                         if (self.store.root / "health-error.json").exists() else None}
             if method == "checkpoint":
@@ -96,18 +97,54 @@ class Recorder:
         spool = self.store.root / "spool"
         spool.mkdir(mode=0o700, exist_ok=True)
         for path in sorted(spool.glob("*.json"))[:20]:
-            request = json.loads(path.read_bytes())
-            # Content-addressed spool filenames + committed IDs prevent duplicate replay after a crash.
-            if not any(e["data"].get("spool_id") == path.stem for e in self.store.bodies(kind="spool_replayed")):
-                from .capture import project_id
+            raw = path.read_bytes()
+            spool_hash = digest(raw)
+            if spool_hash == path.stem and any(e["data"].get("spool_id") == path.stem
+                                              for e in self.store.bodies(kind="spool_replayed")):
+                path.unlink()  # Already acknowledged by the pre-source-ID recorder.
+                continue
+            request = None
+            try:
+                request = json.loads(raw)
+                if not isinstance(request, dict) or not isinstance(request.get("payload"), dict) or not isinstance(request.get("queued_utc"), str):
+                    raise CaptureValidationError("Queued item requires payload and queued_utc")
                 payload = request["payload"]
-                self.store.append("capture_gap", project=project_id(payload["cwd"]),
-                                  session=str(payload.get("session_id") or ""),
-                                  data={"reason": "hook_delivery_delayed", "spool_id": path.stem,
+                event_id = request.get("source_event_id", "legacy-spool:" + spool_hash)
+                # The source ID is committed in capture itself, not only in this later receipt.
+                result = self.capture.accept(payload, source_event_id=event_id, delivery_queued_utc=request["queued_utc"])
+            except (CaptureValidationError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                self._quarantine(path, raw, spool_hash, exc, request)
+                continue
+            if result["queued_delivery"] and not any(
+                    e["data"].get("spool_sha256") == spool_hash for e in self.store.bodies(kind="capture_gap")):
+                self.store.append("capture_gap", project=result["project"], session=str(payload.get("session_id") or ""),
+                                  data={"reason": "hook_delivery_delayed", "spool_sha256": spool_hash,
+                                        "source_event_id": event_id, "recorded": result["recorded"],
                                         "original_hook_capture_utc": request["queued_utc"]})
-                result = self.capture.accept(request["payload"])
-                self.store.append("spool_replayed", result["project"], data={"spool_id": path.stem, "recorded": result["recorded"]})
+            if not any(e["data"].get("spool_sha256") == spool_hash for e in self.store.bodies(kind="spool_replayed")):
+                self.store.append("spool_replayed", result["project"], data={"spool_sha256": spool_hash, "recorded": result["recorded"]})
             path.unlink()
+
+    def _quarantine(self, path, raw, spool_hash, error, request):
+        payload = request.get("payload", {}) if isinstance(request, dict) else {}
+        cwd = payload.get("cwd") if isinstance(payload, dict) else None
+        project = project_id(cwd) if isinstance(cwd, str) and Path(cwd).is_absolute() else ""
+        session = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
+        # Preserve exact rejected bytes, including invalid JSON, in the signed evidence store.
+        if not any(e["data"].get("quarantined_sha256") == spool_hash for e in self.store.bodies(kind="capture_gap")):
+            chunks = [self.store.put(raw[i:i + MAX_BLOB]) for i in range(0, len(raw), MAX_BLOB)]
+            self.store.append("capture_gap", project, session,
+                              {"reason": "queued_item_quarantined", "error": str(error),
+                               "quarantined_sha256": spool_hash, "bytes": len(raw), "ordered_chunks": chunks}, chunks)
+        directory = self.store.root / "quarantine"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        target = directory / (spool_hash + ".json")
+        if target.exists():
+            if digest(target.read_bytes()) != spool_hash:
+                raise ValueError("Quarantined evidence was altered")
+            path.unlink()
+        else:
+            os.replace(path, target)
 
     def serve(self):
         root = self.store.root
@@ -184,10 +221,11 @@ def hook():
         print("Agent Audit capture gap: malformed hook payload", file=sys.stderr)
         return 1
     try:
-        call("capture", "record", {"payload": payload}, root=root)
+        import uuid
+        source_event_id = str(uuid.uuid4())
+        call("capture", "record", {"payload": payload, "source_event_id": source_event_id}, root=root)
     except (OSError, ValueError) as exc:
-        queued = {"queued_utc": utc(), "payload": payload}
-        from .seal import digest
+        queued = {"queued_utc": utc(), "payload": payload, "source_event_id": source_event_id}
         data = canonical(queued)
         atomic_write(root / "spool" / (digest(data) + ".json"), data)
         health(root, exc)

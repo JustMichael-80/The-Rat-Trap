@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from . import __version__
 
 DOMAIN = b"local-agent-audit/event/v1\x00"
 MAX_BLOB = 16 * 1024 * 1024
@@ -131,7 +132,7 @@ class Store:
         atomic_write(root / "signing.key", key.private_bytes_raw())
         body = {"schema": "agent-audit.event.v1", "seq": 1, "prev_hash": "0" * 64,
                 "log_id": meta["log_id"], "captured_utc": utc(), "kind": "genesis",
-                "project": "", "session": "", "data": {"version": "0.1.0"}, "evidence": []}
+                "project": "", "session": "", "data": {"version": __version__}, "evidence": []}
         rec = {"body": body, "signature": base64.b64encode(key.sign(DOMAIN + canonical(body))).decode()}
         atomic_write(root / "events.jsonl", canonical(rec) + b"\n")
         atomic_write(anchor, canonical({**meta, "seq": 1, "hash": digest(canonical(rec))}) + b"\n")

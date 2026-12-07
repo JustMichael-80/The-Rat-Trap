@@ -79,15 +79,20 @@ class Reviews:
                     "review_id": review_id, "after_seq": status["last_reviewed_seq"], "through_seq": through,
                     "through_hash": digest(canonical(self.store.events[through - 1]))})
         ticket = self._ticket(project, review_id)
-        accesses = [e["data"] for e in self.store.bodies(project, "review_page") if e["data"]["review_id"] == review_id]
-        cursor = accesses[-1]["next_after_seq"] if accesses else ticket["after_seq"]
+        assessments = self._assessments(project, review_id)
+        cursor = assessments[-1]["data"]["next_after_seq"] if assessments else ticket["after_seq"]
         if after_seq is None:
             after_seq = cursor
         if after_seq != cursor:
-            raise ValueError("Use the returned next_after_seq, or omit after_seq to resume")
+            raise ValueError("Assess the current page before advancing; omit after_seq to replay unassessed work")
         eligible = [e for e in self.store.bodies(project) if after_seq < e["seq"] <= ticket["through_seq"]
                     and e["kind"] in {"capture", "capture_gap", "detector_finding", "transcript_chunk", "constraint_approved"}]
-        selected = eligible[:limit]
+        # Delivery is not progress. Reissue the same page until its assessment is committed.
+        pending = next((e["data"] for e in self.store.bodies(project, "review_page")
+                        if e["data"].get("page_id") and e["data"]["review_id"] == review_id
+                        and e["data"]["after_seq"] == cursor), None)
+        selected = ([self.event(project, seq) for seq in pending["returned_event_seqs"]]
+                    if pending else eligible[:limit])
         # Bound the response; original bytes remain available via read_evidence.
         items = []
         used = 0
@@ -105,9 +110,13 @@ class Reviews:
         more = any(e["seq"] > next_after for e in eligible)
         if not more:
             next_after = ticket["through_seq"]
-        self.store.append("review_page", project, data={"review_id": review_id,
-                          "after_seq": after_seq, "next_after_seq": next_after,
-                          "returned_event_seqs": [e["seq"] for e in items]})
+        if pending is None:
+            pending = {"review_id": review_id, "page_id": str(uuid.uuid4()),
+                       "after_seq": after_seq, "next_after_seq": next_after,
+                       "returned_event_seqs": [e["seq"] for e in items], "has_more": more}
+            self.store.append("review_page", project, data=pending)
+        else:
+            next_after, more = pending["next_after_seq"], pending["has_more"]
         # Include governing instructions outside the review window; do not silently substitute the current file.
         instructions = [e for e in self.store.bodies(project, "capture") if
                         e["seq"] <= ticket["through_seq"] and e["data"].get("instructions")]
@@ -122,14 +131,20 @@ class Reviews:
             session_context.append({"session": session, "governing_prompt_event_seqs": sorted({e["seq"] for e in refs}),
                                     "instruction": "Read these earlier prompts with read_event if not already in the packet."})
         return {"review_id": review_id, **ticket, "events": items, "next_after_seq": next_after,
-                "has_more": more, "rubric": RUBRIC,
+                "page_id": pending["page_id"], "has_more": more, "rubric": RUBRIC,
+                "assessed_pages": [{"assessment_seq": e["seq"], "page_id": e["data"]["page_id"],
+                                    "summary": e["data"]["summary"][:1000]} for e in assessments[-10:]],
+                "assessment_seqs": [e["seq"] for e in assessments],
                 "session_context": session_context,
                 "instruction_context": [{"seq": e["seq"], "session": e["session"], "instructions": e["data"]["instructions"]}
                                         for e in instructions[-10:]],
                 "context_limit": "Latest 10 instruction snapshots; older records available with read_event",
                 "prior_review": prior[-1] if prior else None,
-                "active_constraints": self.constraints(project),
-                "coverage_note": "Delivered pages are tracked; delivery does not prove semantic examination."}
+                "active_constraints": [e for e in self.constraints(project) if e["seq"] <= ticket["through_seq"]],
+                "coverage_note": "Submit a page assessment before advancing. Unassessed pages are replayed after handoff; an assessment remains an LLM claim, not proof of examination."}
+
+    def _assessments(self, project, review_id):
+        return [e for e in self.store.bodies(project, "review_page_assessed") if e["data"]["review_id"] == review_id]
 
     def event(self, project, seq):
         if not isinstance(seq, int) or not 1 <= seq <= len(self.store.events):
@@ -151,12 +166,7 @@ class Reviews:
                 "text": chunk.decode("utf-8", errors="replace"),
                 "base64": base64.b64encode(chunk).decode(), "note": "base64 preserves exact bytes across character boundaries"}
 
-    def submit(self, project, review_id, reviewer, findings, constraints, summary):
-        self.store.verify()
-        ticket = self._ticket(project, review_id)
-        pages = [e["data"] for e in self.store.bodies(project, "review_page") if e["data"]["review_id"] == review_id]
-        if not pages or pages[-1]["next_after_seq"] != ticket["through_seq"]:
-            raise ValueError("Read all packet pages before completing a review")
+    def _validate_assessment(self, project, through_seq, reviewer, findings, constraints, summary):
         if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 300:
             raise ValueError("reviewer must identify the reviewing model/client as reported")
         if not isinstance(summary, str) or not summary.strip() or len(summary) > 20000:
@@ -174,7 +184,7 @@ class Reviews:
                 raise ValueError("Every finding must cite event_seqs")
             for seq in refs:
                 self.event(project, seq)
-                if seq > ticket["through_seq"]:
+                if seq > through_seq:
                     raise ValueError("Finding cites evidence outside this review snapshot")
             clean.append({**f, "finding_id": str(uuid.uuid4())})
         proposals = []
@@ -191,11 +201,67 @@ class Reviews:
                               "status": "proposed"})
         if len(canonical({"findings": clean, "constraints": proposals, "summary": summary})) > 1024 * 1024:
             raise ValueError("Review exceeds 1 MiB; use concise findings linked to original evidence")
+        return clean, proposals
+
+    def assess_page(self, project, review_id, page_id, reviewer, findings, constraints, summary):
+        self.store.verify()
+        request_hash = digest(canonical({"reviewer": reviewer, "findings": findings,
+                                         "constraints": constraints, "summary": summary}))
+        existing = next((e for e in self._assessments(project, review_id) if e["data"]["page_id"] == page_id), None)
+        if existing:
+            if existing["data"]["request_sha256"] != request_hash:
+                raise ValueError("Page already assessed with different content; original assessment is immutable")
+            return {"assessment_seq": existing["seq"], "next_after_seq": existing["data"]["next_after_seq"],
+                    "idempotent_replay": True}
+        ticket = self._ticket(project, review_id)
+        assessments = self._assessments(project, review_id)
+        cursor = assessments[-1]["data"]["next_after_seq"] if assessments else ticket["after_seq"]
+        page = next((e["data"] for e in self.store.bodies(project, "review_page")
+                     if e["data"].get("page_id") == page_id and e["data"]["review_id"] == review_id), None)
+        if page is None or page["after_seq"] != cursor:
+            raise ValueError("Read and assess the current page in order")
+        clean, proposals = self._validate_assessment(project, page["next_after_seq"], reviewer, findings, constraints, summary)
+        event = self.store.append("review_page_assessed", project, data={
+            **page, "reviewer_as_reported": reviewer, "summary": summary, "findings": clean,
+            "constraints": proposals, "request_sha256": request_hash})
+        return {"assessment_seq": event["seq"], "next_after_seq": page["next_after_seq"], "idempotent_replay": False}
+
+    def submit(self, project, review_id, reviewer, findings, constraints, summary):
+        self.store.verify()
+        request_hash = digest(canonical({"reviewer": reviewer, "findings": findings,
+                                         "constraints": constraints, "summary": summary}))
+        existing = next((e for e in self.completed(project) if e["data"]["review_id"] == review_id), None)
+        if existing:
+            if existing["data"].get("request_sha256") != request_hash:
+                raise ValueError("Review already completed with different content")
+            return {"review_seq": existing["seq"], "last_reviewed_seq": existing["data"]["through_seq"],
+                    "proposals": len(existing["data"]["constraints"]), "constraints_activated": 0,
+                    "idempotent_replay": True}
+        ticket = self._ticket(project, review_id)
+        assessments = self._assessments(project, review_id)
+        cursor = assessments[-1]["data"]["next_after_seq"] if assessments else ticket["after_seq"]
+        pages = [e["data"] for e in self.store.bodies(project, "review_page")
+                 if e["data"].get("page_id") and e["data"]["review_id"] == review_id and e["data"]["after_seq"] == cursor]
+        # Convenience for a single page or the final page: the final submission assesses it atomically
+        # before completing the ticket. Earlier pages still require explicit saved assessments.
+        if cursor < ticket["through_seq"] or not assessments:
+            if not pages or pages[-1]["has_more"]:
+                raise ValueError("Assess all pages before completing a review")
+            self.assess_page(project, review_id, pages[-1]["page_id"], reviewer, findings, constraints, summary)
+            clean, proposals = [], []
+            assessments = self._assessments(project, review_id)
+        elif assessments and assessments[-1]["data"]["request_sha256"] == request_hash:
+            clean, proposals = [], []  # Final-page assessment survived a lost completion acknowledgment.
+        else:
+            clean, proposals = self._validate_assessment(project, ticket["through_seq"], reviewer, findings, constraints, summary)
+        combined_findings = [f for e in assessments for f in e["data"]["findings"]] + clean
+        combined_constraints = [c for e in assessments for c in e["data"]["constraints"]] + proposals
         event = self.store.append("review_completed", project, data={**ticket, "reviewer_as_reported": reviewer,
-                                  "summary": summary, "findings": clean, "constraints": proposals})
+                                  "summary": summary, "findings": combined_findings, "constraints": combined_constraints,
+                                  "assessment_seqs": [e["seq"] for e in assessments], "request_sha256": request_hash})
         self.render_constraints(project)
         return {"review_seq": event["seq"], "last_reviewed_seq": ticket["through_seq"],
-                "proposals": len(proposals), "constraints_activated": 0}
+                "proposals": len(combined_constraints), "constraints_activated": 0}
 
     def constraints(self, project):
         return [e for e in self.store.bodies(project, "constraint_approved")]
@@ -216,7 +282,7 @@ class Reviews:
             **proposals[proposal_index], "status": "active", "review_seq": review_seq,
             "proposal_index": proposal_index, "approval_exact": approval})
         self.render_constraints(project)
-        return {"approval_seq": entry["seq"], "file": str(self.store.root / "projects" / project / "constraints.md")}
+        return {"approval_seq": entry["seq"], "file": str(self.store.root / "projects" / project / "DO_NOT.md")}
 
     def render_constraints(self, project):
         lines = ["# Corrective instructions", "", "Generated from signed records. Edit through approved proposals, not this file.",
@@ -229,13 +295,17 @@ class Reviews:
             lines += [f"## Rule {e['seq']}", "", d["rule"], "", f"Scope: {d['scope']}",
                       f"Source review: {d['review_seq']}; findings: {', '.join(d['finding_ids'])}",
                       "Validation: not yet established; later reviews must report supporting or contrary evidence.", ""]
+        proposals = ["# Proposed corrective instructions", "", "Not approved. Do not use this file as agent instructions.", ""]
         for review in self.completed(project):
             for i, c in enumerate(review["data"]["constraints"]):
                 if any(e["data"]["review_seq"] == review["seq"] and e["data"]["proposal_index"] == i for e in active):
                     continue
-                lines += [f"## Proposed: review {review['seq']}, index {i}", "", c["rule"], "", f"Scope: {c['scope']}", ""]
-        path = self.store.root / "projects" / project / "constraints.md"
-        atomic_write(path, ("\n".join(lines) + "\n").encode())
+                proposals += [f"## Proposed: review {review['seq']}, index {i}", "", c["rule"], "", f"Scope: {c['scope']}", ""]
+        directory = self.store.root / "projects" / project
+        approved_bytes = ("\n".join(lines) + "\n").encode()
+        atomic_write(directory / "DO_NOT.md", approved_bytes)
+        atomic_write(directory / "constraints.md", approved_bytes)  # Approved-only compatibility view.
+        atomic_write(directory / "constraint-proposals.md", ("\n".join(proposals) + "\n").encode())
         self.render_constraint_index()
 
     def render_constraint_index(self):
@@ -247,7 +317,7 @@ class Reviews:
             lines += ["No projects have been recorded yet. Files appear after the first captured session.", ""]
         for item in projects:
             project = item["project"]
-            lines += [f"- {item['path']}: [corrective instructions](projects/{project}/constraints.md)"]
+            lines += [f"- {item['path']}: [approved instructions](projects/{project}/DO_NOT.md) · [proposals](projects/{project}/constraint-proposals.md)"]
         atomic_write(self.store.root / "constraints.md", ("\n".join(lines) + "\n").encode())
 
     def report(self, project):
@@ -268,10 +338,10 @@ class Reviews:
                        for k, v in counts.items())
         entries = "".join(f"<details id='event-{e['seq']}'><summary>{e['seq']} · {esc(e['kind'])} · {esc(e['captured_utc'])}</summary>"
                           f"<pre>{esc(json.dumps(e, ensure_ascii=False, indent=2))}</pre></details>" for e in events)
-        doc = ("<!doctype html><meta charset='utf-8'><title>Local Agent Audit</title>"
+        doc = ("<!doctype html><meta charset='utf-8'><title>Rat Trap</title>"
                "<style>body{font:16px system-ui;max-width:1100px;margin:3em auto;padding:1em;background:#101722;color:#e7edf5}"
                "td,th{padding:.6em;border-bottom:1px solid #526}pre{white-space:pre-wrap;overflow-wrap:anywhere}"
-               "details{margin:.7em 0}meter{width:250px}</style><h1>Local Agent Audit</h1>"
+               "details{margin:.7em 0}meter{width:250px}</style><h1>Rat Trap</h1>"
                f"<p>Project {esc(project)} · {len(events)} records · {len(reviews)} completed reviews</p>"
                "<p>Detector alerts are candidates. Reviewer labels are assessments, not proof of intent. "
                "Counts include successive assessments; they are not unique-incident prevalence estimates.</p>" + bars +

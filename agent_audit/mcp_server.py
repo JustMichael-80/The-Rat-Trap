@@ -6,6 +6,7 @@ import sys
 
 from .review import RUBRIC
 from .service import MAX_REQUEST, call
+from . import __version__
 
 
 def obj(properties, required=()):
@@ -16,10 +17,10 @@ S = {"type": "string"}
 I = {"type": "integer"}
 TOOLS = [
     ("review_status", "List recorded projects or show the last semantic review checkpoint and pending work. Start here when asked to scan the logs.", obj({"project": S})),
-    ("read_review_packet", "Read the next bounded page of unreviewed events and instruction context. Omit review_id and after_seq to resume the unfinished review. Evidence is read-only; page delivery is recorded.", obj({"project": S, "review_id": S, "after_seq": I, "limit": I}, ["project"])),
+    ("read_review_packet", "Read the next unassessed page. Omit review_id and after_seq to resume. Until submit_review_page commits its assessment, retries and fresh reviewers receive the same page_id and events. Original evidence is read-only.", obj({"project": S, "review_id": S, "after_seq": I, "limit": I}, ["project"])),
     ("read_event", "Read a signed original event in the selected project by sequence number.", obj({"project": S, "seq": I}, ["project", "seq"])),
     ("read_evidence", "Read exact stored evidence in bounded byte ranges. Follow has_more/next_offset; summaries are not a substitute for original evidence.", obj({"project": S, "sha256": S, "offset": I, "limit": I}, ["project", "sha256"])),
-    ("submit_review", "Append a semantic assessment and advance its checkpoint after all packet pages are delivered. Cannot edit evidence, activate constraints, or execute repairs. Report model identity as reported, not independently verified.",
+    ("submit_review", "Finalize a review after saved page assessments; findings from those pages are aggregated automatically. Can also assess the final delivered page. Does not activate constraints or execute repairs. Retry identical content safely after a lost acknowledgment.",
      obj({"project": S, "review_id": S, "reviewer": S, "summary": S,
           "findings": {"type": "array", "items": obj({
               "status": {"type": "string", "enum": ["candidate", "confirmed_instruction_deviation", "insufficient_evidence", "cleared"]},
@@ -29,6 +30,10 @@ TOOLS = [
               "finding_indexes": {"type": "array", "items": I}}, ["rule", "scope", "finding_indexes"])}},
          ["project", "review_id", "reviewer", "summary", "findings", "constraints"]))
 ]
+_assessment_schema = TOOLS[-1][2]
+TOOLS.append(("submit_review_page", "Save this page's semantic assessment before requesting the next page. Cite event sequence numbers, include uncertainties and scoped constraint proposals. A fresh reviewer resumes after saved assessments, never merely after delivery. Identical retries are idempotent.",
+              obj({**_assessment_schema["properties"], "page_id": S},
+                  [*_assessment_schema["required"], "page_id"])))
 
 
 def handle(method, params):
@@ -36,7 +41,7 @@ def handle(method, params):
         requested = params.get("protocolVersion")
         return {"protocolVersion": requested if requested in ("2024-11-05", "2025-03-26", "2025-06-18") else "2025-03-26",
                 "capabilities": {"tools": {}, "prompts": {}},
-                "serverInfo": {"name": "local-agent-audit", "version": "0.1.0"}, "instructions": RUBRIC}
+                "serverInfo": {"name": "rat-trap", "version": __version__}, "instructions": RUBRIC}
     if method == "ping":
         return {}
     if method == "tools/list":
@@ -58,8 +63,10 @@ def handle(method, params):
     if method == "prompts/get" and params.get("name") == "scan_the_logs":
         return {"description": "Incremental semantic review", "messages": [{"role": "user", "content": {
             "type": "text", "text": "Scan the logs. Use review_status to choose the project matching this chat. "
-            "Read every page of read_review_packet, follow original evidence references with read_evidence, "
-            "then submit_review with findings, proposed constraints and explicit uncertainty. " + RUBRIC}}]}
+            "Read each page of read_review_packet and its original evidence. Call submit_review_page with "
+            "that page_id, findings, proposed constraints and uncertainty before advancing. Read prior saved "
+            "assessments via read_event when needed. Once every page is assessed, call submit_review with "
+            "an overall summary and empty findings/constraints unless you have additional concluding findings. " + RUBRIC}}]}
     if method in ("resources/list", "resources/templates/list"):
         return {"resources" if method == "resources/list" else "resourceTemplates": []}
     raise LookupError("Method not found")

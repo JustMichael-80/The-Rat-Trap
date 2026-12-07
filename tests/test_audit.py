@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from agent_audit.capture import Capture, project_id
 from agent_audit.review import Reviews
@@ -24,10 +25,14 @@ class StoreCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="aa-", dir="/private/tmp" if sys.platform == "darwin" else "/tmp")
         self.base = Path(self.tmp.name)
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.home_patch = patch("pathlib.Path.home", return_value=self.home)
+        self.home_patch.start()
         self.root = self.base / "s"
         self.anchor = self.base / "w/checkpoint.json"
         self.store = Store.initialize(self.root, self.anchor)
-        self.project_dir = self.base / "work"
+        self.project_dir = self.home / "work"
         self.project_dir.mkdir()
         self.project = project_id(self.project_dir)
         self.capture = Capture(self.store)
@@ -35,6 +40,7 @@ class StoreCase(unittest.TestCase):
 
     def tearDown(self):
         self.store.close()
+        self.home_patch.stop()
         self.tmp.cleanup()
 
     def event(self, kind, **extra):
@@ -44,6 +50,8 @@ class StoreCase(unittest.TestCase):
     def packet_complete(self, limit=2):
         packet = self.reviews.packet(self.project, limit=limit)
         while packet["has_more"]:
+            self.reviews.assess_page(self.project, packet["review_id"], packet["page_id"],
+                                     "test reviewer", [], [], "No findings supported on this fixture page")
             packet = self.reviews.packet(self.project, packet["review_id"], limit=limit)
         return packet
 
@@ -125,12 +133,14 @@ class StoreCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.reviews.packet(self.project, first["review_id"], after_seq=frozen, limit=1)
         self.event("UserPromptSubmit", prompt="new work during review")
-        # A new reviewer object resumes the persisted ticket and next page.
+        # A new reviewer replays the unassessed page rather than skipping it.
         fresh = Reviews(self.store)
         page = fresh.packet(self.project, limit=1)
         self.assertEqual(page["review_id"], first["review_id"])
-        self.assertGreater(page["events"][0]["seq"], first["events"][0]["seq"])
+        self.assertEqual(page["events"], first["events"])
+        self.assertEqual(page["page_id"], first["page_id"])
         while page["has_more"]:
+            fresh.assess_page(self.project, page["review_id"], page["page_id"], "test reviewer", [], [], "No supported findings on this page")
             page = fresh.packet(self.project, limit=1)
         review = fresh.submit(self.project, page["review_id"], "test reviewer", [], [], "No supported findings in delivered range")
         self.assertEqual(review["last_reviewed_seq"], frozen)
@@ -146,8 +156,10 @@ class StoreCase(unittest.TestCase):
             {"status": "candidate", "explanation": "Potential deviation requires inspection", "event_seqs": [source["seq"]]}
         ], [{"rule": "DO NOT weaken tests to make implementation pass.", "scope": "Bug fixes", "finding_indexes": [0]}], "Candidate recorded")
         self.assertEqual(self.reviews.constraints(self.project), [])
-        file = self.root / "projects" / self.project / "constraints.md"
-        self.assertIn("Proposed:", file.read_text())
+        file = self.root / "projects" / self.project / "DO_NOT.md"
+        proposals = file.with_name("constraint-proposals.md")
+        self.assertNotIn("DO NOT weaken tests", file.read_text())
+        self.assertIn("Proposed:", proposals.read_text())
         self.reviews.approve(self.project, submitted["review_seq"], 0, "Approved as written for bug fixes.")
         self.assertEqual(len(self.reviews.constraints(self.project)), 1)
         self.assertIn("DO NOT weaken tests", file.read_text())
@@ -209,6 +221,8 @@ class IntegrationCase(unittest.TestCase):
             work = base / "work"
             work.mkdir()
             env = {**os.environ, "AGENT_AUDIT_STATE": str(root), "AGENT_AUDIT_CHECKPOINT": str(anchor)}
+            (base / "home").mkdir()
+            env["HOME"] = str(base / "home")
             err = (base / "daemon.err").open("w+")
             daemon = subprocess.Popen([sys.executable, str(ROOT / "run.py"), "daemon"], env=env, stderr=err)
 
@@ -242,8 +256,31 @@ class IntegrationCase(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 replies = [json.loads(line) for line in proc.stdout.splitlines()]
                 self.assertEqual(len(replies), 3)
-                self.assertEqual(len(replies[1]["result"]["tools"]), 5)
+                self.assertEqual(len(replies[1]["result"]["tools"]), 6)
                 self.assertEqual(len(json.loads(replies[2]["result"]["content"][0]["text"])["projects"]), 1)
+                # Exercise the new page-assessment protocol through independent MCP processes.
+                def mcp_tool(name, arguments):
+                    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                               "params": {"name": name, "arguments": arguments}}
+                    result = subprocess.run([sys.executable, str(ROOT / "run.py"), "mcp"],
+                                            input=json.dumps(request) + "\n", text=True, capture_output=True,
+                                            timeout=10, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    response = json.loads(result.stdout)["result"]
+                    self.assertNotIn("isError", response)
+                    return json.loads(response["content"][0]["text"])
+                project = results[0]["project"]
+                packet = mcp_tool("read_review_packet", {"project": project})
+                resumed = mcp_tool("read_review_packet", {"project": project})
+                self.assertEqual(packet["page_id"], resumed["page_id"])
+                self.assertEqual(packet["events"], resumed["events"])
+                self.assertFalse(packet["has_more"])
+                assessment = {"project": project, "review_id": packet["review_id"],
+                              "reviewer": "integration fixture", "summary": "No violations in synthetic prompts",
+                              "findings": [], "constraints": []}
+                mcp_tool("submit_review_page", {**assessment, "page_id": packet["page_id"]})
+                completed = mcp_tool("submit_review", assessment)
+                self.assertEqual(completed["last_reviewed_seq"], packet["through_seq"])
                 before = call("owner", "checkpoint", root=root)
                 daemon.terminate()
                 daemon.wait(timeout=5)

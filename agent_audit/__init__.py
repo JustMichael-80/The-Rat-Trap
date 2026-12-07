@@ -1,2 +1,2 @@
-"""Local Agent Audit."""
-__version__ = "0.1.0"
+"""Rat Trap: local evidence recording and incremental semantic review."""
+__version__ = "0.2.0"
