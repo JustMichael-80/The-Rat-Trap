@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/nanogenomic/NERFAudit",
+  "revision": "a22638c6adf003d82d2524cde0e6fc094cd2d854a44341b873e0aab64e62d4e1",
+  "license": "MIT",
+  "files": {
+    "nerf_audit/__init__.py": "ddd7743e345aec69c4e86d5cd8bb9f82bc6ca5ed87df93c544c43537de07ceeb",
+    "nerf_audit/covert_detectors.py": "336fb6ee94fc58fd93761c4639673f4cdecd9a3039d30f56f5d6a440ad34222d",
+    "nerf_audit/detectors.py": "94fc51adc3aa320ce940cc8999b2bb608d5f800edf0ac844806337e1fa292490",
+    "nerf_audit/guard.py": "a37ff99fc0c16fd0c85066de4e19c656474901073413a6a0a440666d10137bfe",
+    "nerf_audit/spend.py": "9bea4d31d4964b0360d7f3c1dda14290066601054dc35f7024369584984079e8"
+  }
+}
