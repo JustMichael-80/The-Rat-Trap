@@ -338,6 +338,84 @@ private final class SecurityTests {
         try expectThrows("evidence file count remains enforced after reopening") { _ = try reopened.put(Data([4])) }
     }
 
+    func testDuplicateEvidenceIsReadOnceAndOversizedListsNeverRead() throws {
+        guard let directory else { throw TestFailure(description:"missing directory") }
+        var reads=0
+        let value=try Ledger.create(at:directory.appendingPathComponent("reference-work"),evidenceReader:{ path in
+            reads += 1; return try Data(contentsOf:path)
+        })
+        let (authority,key)=try enable(value)
+        let hash=try value.put(Data("real immutable fixture bytes".utf8))
+        let off=try authority.prepare(["operation":"set_recording","enabled":false])
+        _ = try authority.redeem(id:off["challenge_id"] as! String,signature:signature(off,key:key),trustedApprovalPeer:true)
+        reads=0
+        _ = try value.append(request(value,kind:"review_opened",data:["review_id":"duplicates","after_seq":0,"through_seq":value.records.count,"through_hash":value.headHash],evidence:Array(repeating:hash,count:128)))
+        try expectEqual(reads,1,"128 references to one real blob cause exactly one content read")
+        try expectEqual(value.bodies.last?["evidence"] as? [String],[hash],"signed references are canonical and unique")
+        let count=value.records.count
+        reads=0
+        // A now-corrupt blob must not be read at all when the request is over the count limit.
+        try Data("changed fixture".utf8).write(to:value.root.appendingPathComponent("evidence/"+hash))
+        do {
+            _ = try value.append(request(value,kind:"recorder_started",evidence:Array(repeating:hash,count:129)))
+            throw TestFailure(description:"oversized reference list accepted")
+        } catch let error as TrapError { try expect(error.description.contains("Too many evidence references"),"count cap wins before content verification") }
+        try expectEqual(reads,0,"rejected reference list performs no content I/O")
+        try expectEqual(value.records.count,count,"rejected list does not append")
+        try expectThrows("single corrupt blob still rejected") { _ = try value.append(request(value,kind:"recorder_started",evidence:[hash])) }
+        try expectEqual(reads,1,"accepted-size unique references are actually verified")
+    }
+
+    func testEvidenceByteWorkIsBoundedBeforeAnyContentRead() throws {
+        guard let directory else { throw TestFailure(description:"missing directory") }
+        var reads=0
+        let value=try Ledger.create(at:directory.appendingPathComponent("byte-work"),evidenceReader:{ _ in
+            reads += 1; throw TrapError.invalid("test reader reached")
+        })
+        _ = try enable(value)
+        var hashes:[String]=[]
+        for n in UInt8(1)...UInt8(5) { hashes.append(try value.put(Data([n]))) }
+        // Sparse, deliberately invalid fixtures exercise metadata preflight without large reads.
+        for hash in hashes {
+            let file=try FileHandle(forWritingTo:value.root.appendingPathComponent("evidence/"+hash))
+            try file.truncate(atOffset:16*1024*1024);try file.close()
+        }
+        do {
+            _ = try value.append(request(value,kind:"recorder_started",evidence:hashes))
+            throw TestFailure(description:"80 MiB evidence work accepted")
+        } catch let error as TrapError { try expect(error.description.contains("64 MiB"),"aggregate verification limit checked first") }
+        try expectEqual(reads,0,"over-budget blobs never reach content reader")
+        do {
+            _ = try value.append(request(value,kind:"recorder_started",evidence:Array(hashes.prefix(4))))
+            throw TestFailure(description:"test reader should stop verification")
+        } catch let error as TrapError { try expectEqual(error.description,"test reader reached","64 MiB boundary passes metadata gate") }
+        try expectEqual(reads,1,"boundary request reaches content validation")
+        try expectEqual(value.records.count,2,"failed evidence checks never append")
+    }
+
+    func testReopenVerifiesRepeatedBlobOnceAndDetectsTampering() throws {
+        guard let directory else { throw TestFailure(description:"missing directory") }
+        let root=directory.appendingPathComponent("reopen-reference-work")
+        var hash=""
+        do {
+            let value=try Ledger.create(at:root)
+            _ = try enable(value)
+            hash=try value.put(Data("restart evidence".utf8))
+            for _ in 0..<3 { _ = try value.append(request(value,kind:"recorder_started",evidence:[hash,hash])) }
+        }
+        var reads=0
+        do {
+            let reopened=try Ledger(at:root,evidenceReader:{path in reads += 1;return try Data(contentsOf:path)})
+            try expectEqual(reopened.records.count,5,"all records reload")
+            try expectEqual(reads,1,"restart verifies each immutable blob once across history")
+        }
+        try Data("tampered restart evidence".utf8).write(to:root.appendingPathComponent("evidence/"+hash))
+        try expectThrows("restart still detects modified evidence") { _ = try Ledger(at:root) }
+        try Data("restart evidence".utf8).write(to:root.appendingPathComponent("evidence/"+hash))
+        let restored=try Ledger(at:root)
+        try expectEqual(restored.records.count,5,"failed evidence verification releases the writer lock")
+    }
+
     func testIndependentSignerLockAndOwnershipGuard() throws {
         let value = try ledger()
         try expectThrows("second writer opening the same ledger") { _ = try Ledger(at: value.root) }
@@ -408,6 +486,9 @@ private enum SecurityTestRunner {
             ("testStorageBudgetsRejectGrowthAndReserveDisable", { try $0.testStorageBudgetsRejectGrowthAndReserveDisable() }),
             ("testPendingApprovalsAreBoundedExpireAndKeepOffSlot", { try $0.testPendingApprovalsAreBoundedExpireAndKeepOffSlot() }),
             ("testStorageLimitMetadataPersistsOnReopen", { try $0.testStorageLimitMetadataPersistsOnReopen() }),
+            ("testDuplicateEvidenceIsReadOnceAndOversizedListsNeverRead", { try $0.testDuplicateEvidenceIsReadOnceAndOversizedListsNeverRead() }),
+            ("testEvidenceByteWorkIsBoundedBeforeAnyContentRead", { try $0.testEvidenceByteWorkIsBoundedBeforeAnyContentRead() }),
+            ("testReopenVerifiesRepeatedBlobOnceAndDetectsTampering", { try $0.testReopenVerifiesRepeatedBlobOnceAndDetectsTampering() }),
             ("testIndependentSignerLockAndOwnershipGuard", { try $0.testIndependentSignerLockAndOwnershipGuard() }),
             ("testExtendedACLWriteGrantsAreRejected", { try $0.testExtendedACLWriteGrantsAreRejected() }),
             ("testCorruptLogIsNotSilentlyRecovered", { try $0.testCorruptLogIsNotSilentlyRecovered() }),

@@ -1,5 +1,7 @@
 # Rat Trap 0.3.1 private release review
 
+Historical review: the two blockers below are addressed in [0.3.2](release-0.3.2.md). This record preserves the original findings; installed-path acceptance remains pending.
+
 Status: hold publication. Recording remains off. This review started from commit `0bb83fe628ddb6632529c776777bc3d018982d77`; visible-name and README changes are reviewed separately below. The installed helper was not replaced or activated.
 
 ## Event validation and historical views

@@ -1,4 +1,4 @@
-# Rat Trap
+# The Rat Trap
 
 ![Rat Trap banner supplied by the project owner](assets/rat-trap.jpg)
 
@@ -38,13 +38,13 @@ Build and stage the helper and approval app with:
 scripts/build-macos.sh
 ```
 
-Run the 18 native protocol/security fixture checks with SwiftPM's executable runner (there is no XCTest dependency):
+Run the 21 native protocol/security fixture checks with SwiftPM's executable runner (there is no XCTest dependency):
 
 ```sh
 swift run --package-path native RatTrapSecurityTests
 ```
 
-All 18 standalone checks have passed on this Mac. They use software P-256 fixtures and do not prove Secure Enclave or human authentication behavior.
+All 21 standalone checks have passed on this Mac. They use software P-256 fixtures and do not prove Secure Enclave or human authentication behavior.
 
 These build-only app commands do not require installation:
 
@@ -85,9 +85,9 @@ Fresh-reviewer tests used separate MCP client processes with synthetic assessmen
 
 ## Release status and operations
 
-Version 0.3.1 is an experimental source release candidate, kept private pending owner review. The updated binaries were built and tested on the development Mac using disposable stores; the previously installed helper has not been replaced. Ad-hoc signatures do not provide notarization or a verified publisher identity.
+Version 0.3.2 is an experimental source release candidate, kept private pending owner review. The updated binaries were built and tested on the development Mac using disposable stores; the previously installed helper has not been replaced. Ad-hoc signatures do not provide notarization or a verified publisher identity.
 
-See [security and privacy](SECURITY.md), [installation, recovery and evidence-preserving removal](docs/operations.md), and [0.3.1 release notes](docs/release-0.3.1.md). Signed records remain unmodified when malformed historical records are excluded from derived views; diagnostics identify those records, and raw reads remain available. New generic events are validated before signing.
+See [security and privacy](SECURITY.md), [installation, recovery and evidence-preserving removal](docs/operations.md), and [0.3.2 release notes](docs/release-0.3.2.md). Signed records remain unmodified when malformed historical records are excluded from derived views; diagnostics identify those records, and raw reads remain available. New generic events are validated before signing.
 
 Protected storage defaults to 512 MiB of logical private-file data, 100,000 records and 10,000 evidence files. Normal writes leave 4 MiB and 128 record slots reserved for an authenticated recording-off action, and require at least 64 MiB free disk space. Pending challenges are limited to 32 plus one reused off-only slot, each at most 128 KiB; expired and already-committed unsigned challenge files are pruned on preparation. Signed approval events retain the challenge and signature. Existing signed logs/evidence are never evicted. Legacy stores without explicit limits use these defaults when opened by the new helper.
 
@@ -95,6 +95,6 @@ The unprivileged delayed-delivery queue is separately bounded to 64 MiB and 128 
 
 ## Names and compatibility
 
-The product, Python distribution, primary command and MCP server are **Rat Trap**, `rat-trap`, `rat-trap` and `rat-trap`. The private repository is [rat-trap](https://github.com/JustMichael-80/rat-trap). New recorder LaunchAgents use `com.chronodyne.rattrap.recorder` and log under `~/Library/Logs/RatTrap`.
+The product, Python distribution, primary command and MCP server are **Rat Trap**, `rat-trap`, `rat-trap` and `rat-trap`. The private repository is [The Rat Trap](https://github.com/JustMichael-80/The-Rat-Trap). New recorder LaunchAgents use `com.chronodyne.rattrap.recorder` and log under `~/Library/Logs/RatTrap`.
 
 The internal `agent_audit` import package, `AGENT_AUDIT_*` environment variables, legacy `agent-audit` command alias and old evidence locations remain compatibility identifiers. The signed schemas (`agent-audit.event.v1/v2`) and signing-domain bytes (`local-agent-audit/event/v1/v2`) are part of existing verification; changing them would invalidate signatures. They are intentionally preserved. Earlier `local-agent-audit` MCP registrations and legacy recorder LaunchAgents require explicit retirement before switching integrations; recording stays off during that maintenance. No existing store is renamed or erased.

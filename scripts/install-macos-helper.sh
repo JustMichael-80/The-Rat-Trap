@@ -75,6 +75,7 @@ PRIVATE_DIR="$SUPPORT_DIR/private"
 PUBLIC_JSON="$SUPPORT_DIR/public.json"
 SOCKET_PATH="/var/run/com.chronodyne.rattrap.sock"
 DAEMON_PLIST="/Library/LaunchDaemons/com.chronodyne.rattrap.plist"
+INSTALL_LOCK_PATH="/Library/Application Support/.com.chronodyne.rattrap.install.lock"
 TRANSACTION_MARKER="$SUPPORT_DIR/.install-transaction"
 TRANSACTION_MARKER_TMP="$SUPPORT_DIR/.install-transaction.tmp"
 APP_EXECUTABLE="$APP_DEST/Contents/MacOS/RatTrapApproval"
@@ -84,7 +85,7 @@ RATTRAP_INSTALL_COMPLETE=0
 RATTRAP_PROVISION_ATTEMPTED=0
 STAGE=""
 
-for tool in /usr/bin/codesign /usr/bin/shasum /usr/bin/plutil /bin/launchctl /usr/bin/sudo /usr/bin/stat /usr/bin/find /usr/bin/awk /usr/bin/mktemp /bin/chmod /usr/sbin/chown /bin/mkdir /bin/cp /bin/cat /bin/rm /bin/rmdir /bin/mv /usr/bin/ditto; do
+for tool in /usr/bin/codesign /usr/bin/shasum /usr/bin/plutil /bin/launchctl /usr/bin/sudo /usr/bin/stat /usr/bin/lockf /usr/bin/find /usr/bin/awk /usr/bin/mktemp /bin/chmod /usr/sbin/chown /bin/mkdir /bin/cp /bin/cat /bin/ls /bin/rm /bin/rmdir /bin/mv /usr/bin/ditto; do
     [[ -x "$tool" ]] || die "required macOS tool is missing: $tool"
 done
 
@@ -150,6 +151,26 @@ assert_safe_destination_ancestors() {
             [[ "$owner" == 0 ]] || die "destination ancestor is not root-owned: $current"
             (( (8#$mode & 0022) == 0 )) || die "destination ancestor is writable by group or other users: $current"
         fi
+    done
+}
+
+assert_safe_install_lock_ancestors() {
+    local path="${INSTALL_LOCK_PATH%/*}" current="" component owner mode
+    local -a components
+    [[ "$(/usr/bin/stat -f '%u' /)" == 0 ]] || die "installer lock root is not root-owned"
+    mode="$(/usr/bin/stat -f '%Lp' /)"
+    (( (8#$mode & 0022) == 0 )) || die "installer lock root is group/other-writable"
+    rattrap_transaction_no_acl / || die "installer lock root has unsupported extended ACLs"
+    IFS='/' read -r -a components <<< "${path#/}"
+    for component in "${components[@]}"; do
+        [[ -n "$component" ]] || continue
+        current="$current/$component"
+        [[ ! -L "$current" && -d "$current" ]] || die "refusing unsafe installer lock ancestor: $current"
+        owner="$(/usr/bin/stat -f '%u' "$current")"
+        mode="$(/usr/bin/stat -f '%Lp' "$current")"
+        [[ "$owner" == 0 ]] || die "installer lock ancestor is not root-owned: $current"
+        (( (8#$mode & 0022) == 0 )) || die "installer lock ancestor is group/other-writable: $current"
+        rattrap_transaction_no_acl "$current" || die "installer lock ancestor has unsupported extended ACLs: $current"
     done
 }
 
@@ -268,6 +289,18 @@ recover_unprovisioned_install() {
         die "recovery refused because protected state or an unexpected path exists; no evidence was removed"
     fi
 }
+
+assert_safe_install_lock_ancestors
+if rattrap_transaction_acquire_lock "$INSTALL_LOCK_PATH" 0; then
+    : # FD 9 holds this persistent inode through normal exit and rollback traps.
+else
+    lock_status="$?"
+    if [[ "$lock_status" -eq 2 ]]; then
+        die "another install or recovery transaction is active"
+    fi
+    die "installer lock path is unsafe or could not be locked"
+fi
+assert_safe_install_lock_ancestors
 
 if [[ "$RECOVER_UNPROVISIONED" -eq 1 ]]; then
     recover_unprovisioned_install

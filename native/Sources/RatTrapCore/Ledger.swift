@@ -5,6 +5,9 @@ import Darwin
 public final class Ledger {
     public let root: URL
     public let metadata: [String: Any]
+    public static let maximumEvidenceReferences = 128
+    public static let maximumEvidenceVerificationBytes = 64 * 1024 * 1024
+    private let evidenceReader: (URL) throws -> Data
     private let budget: StorageBudget
     public var storageLimits: StorageLimits { budget.limits }
     private let key: Curve25519.Signing.PrivateKey
@@ -17,7 +20,8 @@ public final class Ledger {
     public var recordingEnabled: Bool { bodies.last(where: { $0["kind"] as? String == "recording_changed" }).flatMap { ($0["data"] as? [String: Any])?["enabled"] as? Bool } ?? false }
     public var checkpoint: [String: Any] { metadata.merging(["seq": records.count, "hash": headHash, "recording_enabled": recordingEnabled]) { _, new in new } }
 
-    public static func create(at root: URL, limits: StorageLimits = StorageLimits()) throws -> Ledger {
+    // Trusted in-process reader injection supports bounded-I/O tests. Never expose it through RPC.
+    public static func create(at root: URL, limits: StorageLimits = StorageLimits(), evidenceReader: ((URL) throws -> Data)? = nil) throws -> Ledger {
         guard !FileManager.default.fileExists(atPath: root.path) else { throw TrapError.invalid("Refusing to replace an existing protected store") }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         // Reject inherited grants before any private key bytes exist, including during provisioning.
@@ -29,12 +33,13 @@ public final class Ledger {
         try secureWrite(root.appendingPathComponent("signing.key"), key.rawRepresentation)
         try secureWrite(root.appendingPathComponent("identity.json"), json(meta))
         try secureWrite(root.appendingPathComponent("events.jsonl"), Data())
-        let ledger = try Ledger(at: root, allowEmpty: true)
-        _ = try ledger.commit(kind: "genesis", project: "", session: "", data: ["version": "0.3.1", "recording_enabled": false], evidence: [])
+        let ledger = try Ledger(at: root, allowEmpty: true, evidenceReader: evidenceReader)
+        _ = try ledger.commit(kind: "genesis", project: "", session: "", data: ["version": "0.3.2", "recording_enabled": false], evidence: [])
         return ledger
     }
-    public init(at root: URL, allowEmpty: Bool = false) throws {
+    public init(at root: URL, allowEmpty: Bool = false, evidenceReader: ((URL) throws -> Data)? = nil) throws {
         self.root = root
+        self.evidenceReader = evidenceReader ?? { try Data(contentsOf: $0) }
         metadata = try object(Data(contentsOf: root.appendingPathComponent("identity.json")))
         guard let id = metadata["log_id"] as? String, UUID(uuidString: id) != nil,
               metadata["public_key"] is String, try integer(metadata["format"]) == 2 else { throw TrapError.invalid("Invalid protected identity") }
@@ -53,6 +58,7 @@ public final class Ledger {
         let log = try Data(contentsOf: root.appendingPathComponent("events.jsonl"))
         guard log.isEmpty || log.last == 10 else { throw TrapError.invalid("Incomplete protected log; explicit recovery required") }
         var previous = String(repeating: "0", count: 64)
+        var checkedEvidence = Set<String>()
         for line in log.split(separator: 10) {
             let raw = Data(line)
             guard let envelope = try JSONSerialization.jsonObject(with: raw) as? [String: String], envelope.count == 2,
@@ -64,7 +70,7 @@ public final class Ledger {
             guard try integer(body["seq"]) == records.count + 1, body["prev_hash"] as? String == previous,
                   body["log_id"] as? String == metadata["log_id"] as? String,
                   body["schema"] as? String == "agent-audit.event.v2" else { throw TrapError.invalid("Broken protected chain") }
-            for hash in (body["evidence"] as? [String] ?? []) { _ = try readEvidence(hash) }
+            for hash in (body["evidence"] as? [String] ?? []) where checkedEvidence.insert(hash).inserted { _ = try readEvidence(hash) }
             records.append(envelope); bodies.append(body); previous = sha(raw)
         }
         currentHash = previous
@@ -92,9 +98,24 @@ public final class Ledger {
         let path = root.appendingPathComponent("evidence/" + hash)
         var info = stat()
         guard lstat(path.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw TrapError.invalid("Missing or symlinked protected evidence") }
-        let data = try Data(contentsOf: path)
+        guard info.st_size >= 0, info.st_size <= 16 * 1024 * 1024 else { throw TrapError.invalid("Protected evidence exceeds 16 MiB") }
+        let data = try evidenceReader(path)
         guard sha(data) == hash else { throw TrapError.invalid("Protected evidence was altered") }
         return data
+    }
+    private func normalizedEvidence(_ references: [String]) throws -> [String] {
+        guard references.count <= Self.maximumEvidenceReferences else { throw TrapError.invalid("Too many evidence references; maximum is 128") }
+        let unique = Array(Set(try references.map { try hex($0) })).sorted()
+        var total: Int64 = 0
+        for hash in unique {
+            var info = stat()
+            let path = root.appendingPathComponent("evidence/" + hash)
+            guard lstat(path.path,&info)==0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size >= 0, info.st_size <= 16*1024*1024 else { throw TrapError.invalid("Missing, unsafe or oversized protected evidence") }
+            total += info.st_size
+            guard total <= Int64(Self.maximumEvidenceVerificationBytes) else { throw TrapError.invalid("Evidence verification exceeds 64 MiB per event") }
+        }
+        return unique
     }
     // The authority constructs sequence, timestamps and links; callers cannot select an earlier head.
     public func append(_ params: [String: Any]) throws -> [String: String] {
@@ -106,6 +127,7 @@ public final class Ledger {
               let data = params["data"] as? [String: Any], let evidence = params["evidence"] as? [String] else {
             throw TrapError.invalid("Event requires project/session strings, a data object and an evidence array")
         }
+        guard evidence.count <= Self.maximumEvidenceReferences else { throw TrapError.invalid("Too many evidence references; maximum is 128") }
         try validateEvent(kind:kind,project:project,session:session,data:data,evidence:evidence,head:records.count)
         if ["review_opened","review_completed"].contains(kind) {
             let through = try integer(data["through_seq"])
@@ -116,10 +138,10 @@ public final class Ledger {
     func commit(kind: String, project: String, session: String, data: [String: Any], evidence: [String]) throws -> [String: String] {
         if !project.isEmpty { _ = try hex(project, length: 24) }
         guard session.utf8.count <= 1024 else { throw TrapError.invalid("Session identifier too long") }
-        for hash in evidence { _ = try readEvidence(hash) }
+        let uniqueEvidence = try normalizedEvidence(evidence)
         let body: [String: Any] = ["schema": "agent-audit.event.v2", "seq": records.count + 1, "prev_hash": headHash,
                                   "log_id": metadata["log_id"]!, "captured_utc": now(), "kind": kind,
-                                  "project": project, "session": session, "data": data, "evidence": Array(Set(evidence)).sorted()]
+                                  "project": project, "session": session, "data": data, "evidence": uniqueEvidence]
         let bodyBytes = try json(body)
         guard bodyBytes.count <= 20 * 1024 * 1024 else { throw TrapError.invalid("Event exceeds limit") }
         let envelope = ["body_b64": bodyBytes.base64EncodedString(), "signature": try key.signature(for: eventDomain + bodyBytes).base64EncodedString()]
@@ -129,6 +151,8 @@ public final class Ledger {
         let oldCheckpoint = root.appendingPathComponent("checkpoint.json")
         let oldSize = (try? oldCheckpoint.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
         try budget.check(line.count + 16384, records:records.count, addingRecord:true, emergency:emergency)
+        // Refuse count/size/storage excess before content I/O; each unique blob is verified once.
+        for hash in uniqueEvidence { _ = try readEvidence(hash) }
         try writeAll(logFD, line)
         guard fsync(logFD) == 0 else { throw POSIXError(.EIO) }
         records.append(envelope); bodies.append(body)

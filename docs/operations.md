@@ -1,6 +1,6 @@
 # Operations
 
-Rat Trap is experimental source alpha. Version 0.3.1 passed 18 native fixture checks, 59 Python checks and six isolated installer transaction checks on the development Mac. Its updated binaries have not been installed. The earlier 0.3.0 installation passed live human-authenticated approval, disposable capture/review, restart and native-preview cancellation checks. Recording remains off. Ad-hoc development signatures are not notarization.
+Rat Trap is experimental source alpha. Version 0.3.2 passed 21 native fixture checks, 59 Python checks and six installer locking checks and six isolated installer transaction checks on the development Mac. Its updated binaries have not been installed. The earlier 0.3.0 installation passed live human-authenticated approval, disposable capture/review, restart and native-preview cancellation checks. Recording remains off. Ad-hoc development signatures are not notarization.
 
 ## Build and local checks
 
@@ -41,7 +41,7 @@ Leave that Terminal open. Control-C stops the foreground helper. The helper alon
 2. Run `python3 run.py recording-permission --enable` and complete the protected app's human authorization prompt. This changes helper recording permission only; it does not install hooks.
 3. Run `python3 run.py install` to install the unprivileged capture service and client hooks/integrations. This command requires both the live helper and authenticated enabled permission.
 
-To turn recording off, use `python3 run.py recording-permission --disable` and complete the approval prompt. This does not remove hooks. The live checks above apply to 0.3.0. The 0.3.1 installer changes have been tested in isolated fixtures, not by reinstalling over the existing protected state.
+To turn recording off, use `python3 run.py recording-permission --disable` and complete the approval prompt. This does not remove hooks. The live checks above apply to 0.3.0. The 0.3.2 installer changes have been tested in isolated fixtures, not by reinstalling over the existing protected state.
 
 ## Interrupted enrollment recovery
 
@@ -76,3 +76,9 @@ A later reinstall will intentionally refuse the preserved state until an explici
 ## Name transition
 
 New installs register the MCP server as `rat-trap`. If an older `local-agent-audit` MCP entry exists, preserve a configuration backup, add and check the new entry with the client’s own MCP commands, then remove only the verified old Rat Trap entry. Do not overwrite another checkout or an unrelated server. Likewise retire an old `com.chronodyne.agent-audit` user LaunchAgent before installing the new `com.chronodyne.rattrap.recorder` job. This maintenance does not require recording to be enabled; do not run `install` merely to rename an integration while recording should remain off. `agent_audit` import names, signing identifiers and legacy storage remain compatible as explained in the README.
+
+## Installer serialization and evidence work
+
+Installation and unprovisioned recovery share `/Library/Application Support/.com.chronodyne.rattrap.install.lock`. The installer acquires its exclusive macOS `lockf` lock before shared-state checks and holds its descriptor through rollback and exit. The file remains in place after exit; do not unlink or recreate it, even when idle. Kernel ownership releases automatically on process exit. Lock files must be root-owned, mode 600, singly linked, and have no extended ACL. All ancestors must be root-owned, nonsymlinked, free of extended ACLs, and not group/world writable. An unsafe path fails closed; an overlapping invocation reports busy before mutation.
+
+New events are limited to 128 raw evidence references and 64 MiB of unique evidence before content reads; each blob is at most 16 MiB. References are validated and deduplicated first. Each unique blob is read and hash-verified once per commit and once across history when reopening. This bounds evidence work per new event; it is not a global RPC rate limit. The in-process Swift reader injection is a trusted test seam and is never exposed through the helper protocol.
