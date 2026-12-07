@@ -1,6 +1,6 @@
 # Operations
 
-Rat Trap is experimental source alpha. Version 0.3.2 passed 21 native fixture checks, 59 Python checks and six installer locking checks and six isolated installer transaction checks on the development Mac. Its updated binaries have not been installed. The earlier 0.3.0 installation passed live human-authenticated approval, disposable capture/review, restart and native-preview cancellation checks. Recording remains off. Ad-hoc development signatures are not notarization.
+Rat Trap is experimental source alpha. Version 0.3.2 passed 21 native fixture checks, 59 Python checks, six installer locking checks and six isolated installer transaction checks on the development Mac. Its installer and human-authenticated approval flow also passed in a separate disposable installation namespace, with recording off and original logs and keys verified unchanged. This path/identifier rebuild does not establish clean-Mac acceptance for unchanged release artifacts; the production installation was not replaced. See [0.3.2 acceptance results](release-0.3.2.md). The earlier 0.3.0 installation passed live human-authenticated approval, disposable capture/review, restart and native-preview cancellation checks. Recording remains off. Ad-hoc development signatures are not notarization.
 
 ## Build and local checks
 
@@ -41,7 +41,7 @@ Leave that Terminal open. Control-C stops the foreground helper. The helper alon
 2. Run `python3 run.py recording-permission --enable` and complete the protected app's human authorization prompt. This changes helper recording permission only; it does not install hooks.
 3. Run `python3 run.py install` to install the unprivileged capture service and client hooks/integrations. This command requires both the live helper and authenticated enabled permission.
 
-To turn recording off, use `python3 run.py recording-permission --disable` and complete the approval prompt. This does not remove hooks. The live checks above apply to 0.3.0. The 0.3.2 installer changes have been tested in isolated fixtures, not by reinstalling over the existing protected state.
+To turn recording off, use `python3 run.py recording-permission --disable` and complete the approval prompt. This does not remove hooks. The live checks above apply to 0.3.0. The 0.3.2 installer also passed isolated installed acceptance on this Mac with separate paths and identifiers; it was not installed over existing protected state and remains untested as unchanged artifacts on a clean Mac.
 
 ## Interrupted enrollment recovery
 

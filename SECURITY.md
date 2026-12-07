@@ -1,6 +1,6 @@
 # Security and privacy
 
-Rat Trap is experimental source alpha software, not a security certification or a guarantee that a captured transcript is complete or authentic. The earlier 0.3.0 helper was installed and exercised on the development Mac with human authorization, disposable capture, review resumption, native restart and preview cancellation. Updated 0.3.2 binaries are built and tested with disposable stores; they have not replaced that installation. Recording remains off. Development signing is ad-hoc and not notarized.
+Rat Trap is experimental source alpha software, not a security certification or a guarantee that a captured transcript is complete or authentic. The earlier 0.3.0 helper was installed and exercised on the development Mac with human authorization, disposable capture, review resumption, native restart and preview cancellation. The 0.3.2 installer and human-authenticated approval flow passed in an isolated path/identifier build on that Mac; existing logs and keys were verified unchanged. The unchanged release artifacts have not been tested on a clean Mac, and have not replaced the production installation. See [acceptance results and limitations](docs/release-0.3.2.md). Recording remains off. Development signing is ad-hoc and not notarized.
 
 ## Data and boundaries
 
