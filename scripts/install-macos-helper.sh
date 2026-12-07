@@ -62,7 +62,7 @@ SOCKET_PATH="/var/run/com.chronodyne.rattrap.sock"
 DAEMON_PLIST="/Library/LaunchDaemons/com.chronodyne.rattrap.plist"
 APP_EXECUTABLE="$APP_DEST/Contents/MacOS/RatTrapApproval"
 
-for tool in /usr/bin/codesign /usr/bin/shasum /usr/bin/plutil /usr/bin/launchctl /usr/bin/sudo /usr/bin/stat /usr/bin/find /usr/bin/awk /usr/bin/mktemp /bin/chmod /bin/chown /bin/mkdir /bin/cp /bin/rm /usr/bin/ditto; do
+for tool in /usr/bin/codesign /usr/bin/shasum /usr/bin/plutil /bin/launchctl /usr/bin/sudo /usr/bin/stat /usr/bin/find /usr/bin/awk /usr/bin/mktemp /bin/chmod /usr/sbin/chown /bin/mkdir /bin/cp /bin/rm /usr/bin/ditto; do
     [[ -x "$tool" ]] || die "required macOS tool is missing: $tool"
 done
 
@@ -144,7 +144,7 @@ ensure_root_directory() {
     fi
     [[ -d "$parent" && ! -L "$parent" ]] || die "required parent directory is missing or unsafe: $parent"
     /bin/mkdir "$path"
-    /bin/chown root:wheel "$path"
+    /usr/sbin/chown root:wheel "$path"
     /bin/chmod 755 "$path"
 }
 
@@ -184,7 +184,7 @@ trap cleanup EXIT
 /bin/cp "$HELPER_SOURCE" "$STAGE/RatTrapHelper"
 /usr/bin/ditto "$APP_SOURCE" "$STAGE/RatTrapApproval.app"
 /bin/cp "$MANIFEST_SOURCE" "$STAGE/SHA256SUMS"
-/bin/chown -R root:wheel "$STAGE/RatTrapHelper" "$STAGE/RatTrapApproval.app" "$STAGE/SHA256SUMS"
+/usr/sbin/chown -R root:wheel "$STAGE/RatTrapHelper" "$STAGE/RatTrapApproval.app" "$STAGE/SHA256SUMS"
 /bin/chmod -N "$STAGE/RatTrapHelper" "$STAGE/SHA256SUMS"
 /bin/chmod -RN "$STAGE/RatTrapApproval.app"
 /bin/chmod go-w "$STAGE/RatTrapHelper" "$STAGE/SHA256SUMS"
@@ -213,14 +213,14 @@ ensure_root_directory /Library/PrivilegedHelperTools
 ensure_root_directory /Library/LaunchDaemons
 /bin/cp "$STAGE/RatTrapHelper" "$HELPER_DEST"
 /usr/bin/ditto "$STAGE/RatTrapApproval.app" "$APP_DEST"
-/bin/chown -R root:wheel "$HELPER_DEST" "$APP_DEST"
+/usr/sbin/chown -R root:wheel "$HELPER_DEST" "$APP_DEST"
 /bin/chmod -N "$HELPER_DEST"
 /bin/chmod -RN "$APP_DEST"
 /bin/chmod 755 "$HELPER_DEST" "$APP_EXECUTABLE"
 /bin/chmod -R go-w "$APP_DEST"
 
 printf 'Enroll approval for operator UID %s in that user’s logged-in session.\n' "$OPERATOR_UID"
-/usr/bin/launchctl asuser "$OPERATOR_UID" \
+/bin/launchctl asuser "$OPERATOR_UID" \
     /usr/bin/sudo -u "#$OPERATOR_UID" "$APP_EXECUTABLE" --enroll \
     | "$HELPER_DEST" --provision --operator-uid "$OPERATOR_UID"
 
@@ -254,7 +254,7 @@ cat > "$DAEMON_TEMP" <<'PLIST'
 PLIST
 /usr/bin/plutil -lint "$DAEMON_TEMP" || die "generated LaunchDaemon plist is invalid"
 /bin/cp "$DAEMON_TEMP" "$DAEMON_PLIST"
-/bin/chown root:wheel "$DAEMON_PLIST"
+/usr/sbin/chown root:wheel "$DAEMON_PLIST"
 /bin/chmod 644 "$DAEMON_PLIST"
 
 printf 'Installed protected helper: %s\n' "$HELPER_DEST"
