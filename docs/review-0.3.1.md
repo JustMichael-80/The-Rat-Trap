@@ -28,7 +28,7 @@ Cap the incoming reference count before I/O, deduplicate early, and verify each 
 
 The distribution/primary CLI/MCP names now use `rat-trap`, new recorder labels use `com.chronodyne.rattrap.recorder`, and status messages/generated instructions use Rat Trap. Name-transition preflight preserves unrelated or custom client configuration. Old import paths, environment variables, storage and signing-format identifiers remain documented compatibility names; sealed identifiers must not be rewritten merely for branding.
 
-The README introduction describes incomplete/unrequested coding work and reconstructing long sessions, credits selected MIT-licensed NERFAudit detectors, and distinguishes observable evidence from intent. Upstream is https://github.com/nanogenomic/NERFAudit; the vendored revision and license remain recorded in the repository. The private repository rename to `rat-trap` is authorized but requires GitHub browser sign-in.
+The README introduction describes incomplete/unrequested coding work and reconstructing long sessions, credits selected MIT-licensed NERFAudit detectors, and distinguishes observable evidence from intent. Upstream is https://github.com/nanogenomic/NERFAudit; the vendored revision and license remain recorded in the repository. The private repository was renamed to `rat-trap`; GitHub confirmed the new name and private visibility.
 
 ## Validation still needed
 

@@ -95,6 +95,6 @@ The unprivileged delayed-delivery queue is separately bounded to 64 MiB and 128 
 
 ## Names and compatibility
 
-The product, Python distribution, primary command and MCP server are **Rat Trap**, `rat-trap`, `rat-trap` and `rat-trap`. The requested repository name is `rat-trap`; that rename is pending GitHub browser sign-in. New recorder LaunchAgents use `com.chronodyne.rattrap.recorder` and log under `~/Library/Logs/RatTrap`.
+The product, Python distribution, primary command and MCP server are **Rat Trap**, `rat-trap`, `rat-trap` and `rat-trap`. The private repository is [rat-trap](https://github.com/JustMichael-80/rat-trap). New recorder LaunchAgents use `com.chronodyne.rattrap.recorder` and log under `~/Library/Logs/RatTrap`.
 
 The internal `agent_audit` import package, `AGENT_AUDIT_*` environment variables, legacy `agent-audit` command alias and old evidence locations remain compatibility identifiers. The signed schemas (`agent-audit.event.v1/v2`) and signing-domain bytes (`local-agent-audit/event/v1/v2`) are part of existing verification; changing them would invalidate signatures. They are intentionally preserved. Earlier `local-agent-audit` MCP registrations and legacy recorder LaunchAgents require explicit retirement before switching integrations; recording stays off during that maintenance. No existing store is renamed or erased.
