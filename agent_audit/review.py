@@ -329,7 +329,7 @@ class Reviews:
     def render_constraint_index(self):
         lines = ["# Corrective DO NOT instructions", "",
                  "Each project has a separate file of proposed and approved instructions.",
-                 "Approve proposals through agent-audit; these files are generated from signed records.", ""]
+                 "Approve proposals through rat-trap; these files are generated from signed records.", ""]
         projects = self.projects()
         if not projects:
             lines += ["No projects have been recorded yet. Files appear after the first captured session.", ""]

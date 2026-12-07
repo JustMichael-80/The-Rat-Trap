@@ -25,7 +25,8 @@ def state_path():
 
 
 def anchor_path():
-    return Path(os.environ.get("AGENT_AUDIT_CHECKPOINT", str(Path.home() / ".local/state/agent-audit/checkpoint.json"))).expanduser().resolve()
+    folder = "agent-audit" if os.environ.get("AGENT_AUDIT_BACKEND") == "legacy" else "rat-trap"
+    return Path(os.environ.get("AGENT_AUDIT_CHECKPOINT", str(Path.home() / ".local/state" / folder / "checkpoint.json"))).expanduser().resolve()
 
 
 def health(root, error):
@@ -262,13 +263,13 @@ def hook():
     raw = sys.stdin.buffer.read(MAX_BLOB + 1)
     if len(raw) > MAX_BLOB:
         health(root, "Hook payload exceeded capture limit; payload was not captured")
-        print("Agent Audit capture gap: oversized hook payload", file=sys.stderr)
+        print("Rat Trap capture gap: oversized hook payload", file=sys.stderr)
         return 1
     try:
         payload = json.loads(raw)
     except (ValueError, UnicodeError) as exc:
         health(root, "Malformed hook payload: " + str(exc))
-        print("Agent Audit capture gap: malformed hook payload", file=sys.stderr)
+        print("Rat Trap capture gap: malformed hook payload", file=sys.stderr)
         return 1
     try:
         import uuid
@@ -289,9 +290,9 @@ def hook():
             queue_delivery(root, data)
         except (OSError, ValueError) as queue_error:
             health(root, queue_error)
-            print("Agent Audit capture gap: delayed-delivery storage unavailable; payload not saved", file=sys.stderr)
+            print("Rat Trap capture gap: delayed-delivery storage unavailable; payload not saved", file=sys.stderr)
             return 1
         health(root, exc)
-        print("Agent Audit delivery delayed; evidence queued locally. Check agent-audit health.", file=sys.stderr)
+        print("Rat Trap delivery delayed; evidence queued locally. Check rat-trap health.", file=sys.stderr)
         return 1
     return 0

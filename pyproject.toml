@@ -3,13 +3,15 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "local-agent-audit"
+name = "rat-trap"
 version = "0.3.1"
 description = "Rat Trap: local signed agent evidence recorder with incremental semantic review"
 requires-python = ">=3.11"
 dependencies = ["cryptography>=42"]
 
 [project.scripts]
+rat-trap = "agent_audit.cli:main"
+# Compatibility alias for existing installations.
 agent-audit = "agent_audit.cli:main"
 
 [tool.setuptools.packages.find]

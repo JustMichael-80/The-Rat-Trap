@@ -14,7 +14,9 @@ from pathlib import Path
 from .seal import Store, atomic_write, canonical, read_verified
 from .service import Recorder, anchor_path, call, hook, state_path
 
-LABEL = "com.chronodyne.agent-audit"
+LABEL = "com.chronodyne.rattrap.recorder"
+LEGACY_LABEL = "com.chronodyne.agent-audit"
+MCP_NAME = "rat-trap"
 ROOT = Path(__file__).resolve().parent.parent
 RUN = ROOT / "run.py"
 
@@ -22,7 +24,7 @@ RUN = ROOT / "run.py"
 def backup(path):
     if path.exists():
         from datetime import datetime, timezone
-        target = path.with_name(path.name + ".agent-audit-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f") + ".bak")
+        target = path.with_name(path.name + ".rat-trap-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f") + ".bak")
         atomic_write(target, path.read_bytes())
         return str(target)
     return None
@@ -59,10 +61,10 @@ def install_hooks():
 
 SKILL = '''---
 name: scan-the-logs
-description: Review locally recorded coding work when the user says "scan the logs" or asks to review the sealed agent audit. Requires the local-agent-audit MCP tools.
+description: Review locally recorded coding work when the user says "scan the logs" or asks to review the Rat Trap audit. Requires the rat-trap MCP tools.
 ---
 
-Use only local-agent-audit's review tools for this review. Start with review_status.
+Use only rat-trap's review tools for this review. Start with review_status.
 Choose the recorded project matching this chat's working directory; ask if ambiguous.
 Use read_review_packet without an after_seq to resume an unfinished review. Inspect
 each page's original evidence with read_evidence (follow byte pagination) and read_event.
@@ -85,40 +87,55 @@ Do not run a cloud API or upload evidence without the user's instruction.
 
 
 def install_integrations():
-    outcomes = {"hooks": install_hooks(), "mcp": {}, "skills": []}
-    # The clients' own commands preserve their existing configuration and credentials.
+    outcomes = {"hooks": None, "mcp": {}, "skills": []}
+    clients = []
+    # Preflight owned entries before changing any client configuration.
     for name in ("claude", "codex"):
         binary = shutil.which(name)
         if not binary:
-            outcomes["mcp"][name] = "not installed; use local-agent-audit command configuration from README"
+            outcomes["mcp"][name] = "not installed; use Rat Trap command configuration from README"
             continue
         if name == "claude":
             config_path = Path.home() / ".claude.json"
-            existing = json.loads(config_path.read_bytes()).get("mcpServers", {}).get("local-agent-audit") if config_path.exists() else None
+            servers = json.loads(config_path.read_bytes()).get("mcpServers", {}) if config_path.exists() else {}
         else:
             import tomllib
             config_path = Path.home() / ".codex/config.toml"
-            existing = tomllib.loads(config_path.read_text()).get("mcp_servers", {}).get("local-agent-audit") if config_path.exists() else None
-        if existing:
-            if existing.get("command") != sys.executable or existing.get("args") != [str(RUN), "mcp"]:
-                raise ValueError("An existing local-agent-audit MCP entry points elsewhere; refusing to overwrite it")
+            servers = tomllib.loads(config_path.read_text()).get("mcp_servers", {}) if config_path.exists() else {}
+        if not isinstance(servers, dict):
+            raise ValueError("Existing MCP configuration must be an object")
+        if "local-agent-audit" in servers:
+            raise ValueError("A legacy local-agent-audit MCP entry exists; retire it using docs/operations.md before registering rat-trap")
+        existing = servers.get(MCP_NAME)
+        if existing is not None and (not isinstance(existing, dict) or existing.get("command") != sys.executable
+                                     or existing.get("args") != [str(RUN), "mcp"]):
+            raise ValueError("An existing rat-trap MCP entry points elsewhere; refusing to overwrite it")
+        clients.append((name, binary, config_path, existing))
+    skill_paths = [directory / "SKILL.md" for directory in
+                   (Path.home() / ".agents/skills/scan-the-logs", Path.home() / ".claude/skills/scan-the-logs")]
+    for path in skill_paths:
+        if path.exists() and path.read_text() != SKILL:
+            previous = path.read_text()
+            renamed = previous.replace("local-agent-audit", "rat-trap").replace("sealed agent audit", "Rat Trap audit")
+            if renamed != SKILL:
+                raise ValueError("Existing scan-the-logs skill differs; refusing to overwrite: " + str(path))
+    outcomes["hooks"] = install_hooks()
+    # The clients' own commands preserve their existing configuration and credentials.
+    for name, binary, config_path, existing in clients:
+        if existing is not None:
             outcomes["mcp"][name] = {"exit_code": 0, "configured": True, "already_present": True}
             continue
+        backup(config_path)
         if name == "claude":
-            backup(Path.home() / ".claude.json")
-            cmd = [binary, "mcp", "add", "--scope", "user", "--transport", "stdio", "local-agent-audit",
+            cmd = [binary, "mcp", "add", "--scope", "user", "--transport", "stdio", MCP_NAME,
                    "--", sys.executable, str(RUN), "mcp"]
         else:
-            backup(Path.home() / ".codex/config.toml")
-            cmd = [binary, "mcp", "add", "local-agent-audit", "--", sys.executable, str(RUN), "mcp"]
+            cmd = [binary, "mcp", "add", MCP_NAME, "--", sys.executable, str(RUN), "mcp"]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        # CLI output is not printed, since it can contain unrelated configuration details.
-        outcomes["mcp"][name] = {"exit_code": result.returncode,
-                                  "configured": result.returncode == 0}
-    for directory in (Path.home() / ".agents/skills/scan-the-logs", Path.home() / ".claude/skills/scan-the-logs"):
-        path = directory / "SKILL.md"
+        outcomes["mcp"][name] = {"exit_code": result.returncode, "configured": result.returncode == 0}
+    for path in skill_paths:
         if path.exists() and path.read_text() != SKILL:
-            raise ValueError("Existing scan-the-logs skill differs; refusing to overwrite: " + str(path))
+            backup(path)
         atomic_write(path, SKILL.encode())
         outcomes["skills"].append(str(path))
     return outcomes
@@ -128,8 +145,11 @@ def launch_service():
     if sys.platform != "darwin":
         raise ValueError("Automatic login service installation currently supports macOS; run daemon directly elsewhere")
     root = state_path()
+    legacy = Path.home() / "Library/LaunchAgents" / (LEGACY_LABEL + ".plist")
+    if legacy.exists():
+        raise ValueError("A legacy recorder LaunchAgent exists; stop and retire it before installing the Rat Trap recorder. See docs/operations.md")
     path = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
-    logs = Path.home() / "Library/Logs/AgentAudit"
+    logs = Path.home() / "Library/Logs/RatTrap"
     logs.mkdir(parents=True, exist_ok=True, mode=0o700)
     config = {"Label": LABEL, "ProgramArguments": [sys.executable, str(RUN), "daemon"],
               "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 15,
@@ -164,7 +184,7 @@ def launch_service():
 
 def main(argv=None):
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description="Rat Trap: local sealed agent evidence and incremental review")
+    parser = argparse.ArgumentParser(prog="rat-trap", description="Rat Trap: local sealed agent evidence and incremental review")
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("init", "install", "daemon", "hook", "mcp", "health", "projects", "native-status"):
         subs.add_parser(name)

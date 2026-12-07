@@ -1,6 +1,6 @@
 # Operations
 
-Rat Trap is experimental source alpha. Version 0.3.1 passed 18 native fixture checks, 57 Python checks and six isolated installer transaction checks on the development Mac. Its updated binaries have not been installed. The earlier 0.3.0 installation passed live human-authenticated approval, disposable capture/review, restart and native-preview cancellation checks. Recording remains off. Ad-hoc development signatures are not notarization.
+Rat Trap is experimental source alpha. Version 0.3.1 passed 18 native fixture checks, 59 Python checks and six isolated installer transaction checks on the development Mac. Its updated binaries have not been installed. The earlier 0.3.0 installation passed live human-authenticated approval, disposable capture/review, restart and native-preview cancellation checks. Recording remains off. Ad-hoc development signatures are not notarization.
 
 ## Build and local checks
 
@@ -66,9 +66,13 @@ Before any manual update or removal, an administrator must verify whether the ex
 This is a manual administrator procedure, not an automated uninstaller, and was not executed during release testing:
 
 1. While the helper is available, authenticate `python3 run.py recording-permission --disable` and confirm `native-status` reports false. Do not enable recording to remove the app.
-2. Inspect the Claude and Codex configuration files and remove only the Rat Trap hook/MCP entries, keeping unrelated entries and configuration backups. Stop the foreground Python test recorder if one exists. If the user LaunchAgent is loaded, unload only `gui/UID/com.chronodyne.agent-audit` with `launchctl bootout`, then remove its exact plist at `~/Library/LaunchAgents/com.chronodyne.agent-audit.plist`.
+2. Inspect the Claude and Codex configuration files and remove only the Rat Trap hook/MCP entries, keeping unrelated entries and configuration backups. Stop the foreground Python test recorder if one exists. If the user LaunchAgent is loaded, unload only `gui/UID/com.chronodyne.rattrap.recorder` with `launchctl bootout`, then remove its exact plist at `~/Library/LaunchAgents/com.chronodyne.rattrap.recorder.plist`. Earlier versions used `com.chronodyne.agent-audit`; inspect and retire that exact legacy job/plist as well if present.
 3. Stop the foreground native helper with Control-C. If it was separately loaded as a LaunchDaemon, inspect and unload only `system/com.chronodyne.rattrap` with `sudo launchctl bootout`. Verify no Rat Trap helper is running before removing executables.
 4. Preserve `/Library/Application Support/RatTrap/private` and `/Library/Application Support/RatTrap/public.json` intact. Protect any backup with equivalent ownership/access controls; do not place signing keys or raw evidence in Git, a public issue or an unprotected cloud folder. Preserve independently exported checkpoints and any legacy store, queue/quarantine data and per-user approval-key reference as well.
 5. Remove only the verified helper executable `/Library/PrivilegedHelperTools/com.chronodyne.rattrap`, app bundle `/Library/Application Support/RatTrap/RatTrapApproval.app`, and plist `/Library/LaunchDaemons/com.chronodyne.rattrap.plist`. Never recursively remove the RatTrap support directory as an uninstall shortcut.
 
 A later reinstall will intentionally refuse the preserved state until an explicit maintenance/migration procedure is reviewed. Rebuilding changes code identity: do not manually bypass the pinned approval-app hash or replace keys to force an update. Automatic upgrades, migration and key rotation are not implemented.
+
+## Name transition
+
+New installs register the MCP server as `rat-trap`. If an older `local-agent-audit` MCP entry exists, preserve a configuration backup, add and check the new entry with the client’s own MCP commands, then remove only the verified old Rat Trap entry. Do not overwrite another checkout or an unrelated server. Likewise retire an old `com.chronodyne.agent-audit` user LaunchAgent before installing the new `com.chronodyne.rattrap.recorder` job. This maintenance does not require recording to be enabled; do not run `install` merely to rename an integration while recording should remain off. `agent_audit` import names, signing identifiers and legacy storage remain compatible as explained in the README.

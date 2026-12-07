@@ -2,13 +2,15 @@
 
 ![Rat Trap banner supplied by the project owner](assets/rat-trap.jpg)
 
-Local agent-session capture, signed evidence, resumable semantic review, and approved corrective instructions. Rat Trap does not upload or publish data by itself. If you use a cloud reviewer, the chat client may send the evidence it reads to that provider.
+AI coding agents can report a task complete while leaving missing work, weakened tests, or changes you never requested—and reconstructing what happened from a long chat is painful. Rat Trap keeps a local, tamper-evident record of the prompts, tool activity, and code changes its integrations can observe, then lets a fresh reviewer “scan the logs” and resume from the last saved review. It reuses selected MIT-licensed detectors from [NERFAudit](https://github.com/nanogenomic/NERFAudit), adding protected signing, authenticated approvals, and evidence-linked corrective DO NOT rules so recurring failures can become concrete safeguards. Alerts are leads to investigate, not proof of deliberate sabotage.
+
+Rat Trap does not upload or publish evidence by itself. A cloud reviewer may send the evidence its chat client reads to that provider.
 
 **Recording is off by default.** The production recorder uses a root-owned macOS helper. The helper and approval app have been installed and tested on the development Mac with recording disabled. Capture hooks and automatic startup remain disabled.
 
 ## Commands
 
-Use `python3 run.py` from this checkout:
+Use `rat-trap` after installing the Python package, or `python3 run.py` from this checkout:
 
 | Command | Result |
 | --- | --- |
@@ -77,7 +79,7 @@ Run Python tests with `python3 -m unittest discover -s tests -v`. Tests use disp
 
 ## Disposable-project validation
 
-The Python regression suite passed 57 checks on the development Mac. Live recording tests found and fixed a protected-store snapshot compatibility issue and disabled-hook queue behavior. Protected hooks now check recording permission before reading payloads and before queuing failed delivery; unavailable permission fails closed. The recorder rejects disabled capture before processing it and leaves pending spool data untouched while disabled.
+The Python regression suite passed 59 checks on the development Mac. Live recording tests found and fixed a protected-store snapshot compatibility issue and disabled-hook queue behavior. Protected hooks now check recording permission before reading payloads and before queuing failed delivery; unavailable permission fails closed. The recorder rejects disabled capture before processing it and leaves pending spool data untouched while disabled.
 
 Fresh-reviewer tests used separate MCP client processes with synthetic assessments. They verify saved progress and read-only evidence access, not the quality of an independent model’s semantic judgment. Native preview cancellation was also tested: no approval or signed-log change was committed. Cancellation at the macOS authentication sheet and both authentication routes remain separate checks.
 
@@ -90,3 +92,9 @@ See [security and privacy](SECURITY.md), [installation, recovery and evidence-pr
 Protected storage defaults to 512 MiB of logical private-file data, 100,000 records and 10,000 evidence files. Normal writes leave 4 MiB and 128 record slots reserved for an authenticated recording-off action, and require at least 64 MiB free disk space. Pending challenges are limited to 32 plus one reused off-only slot, each at most 128 KiB; expired and already-committed unsigned challenge files are pruned on preparation. Signed approval events retain the challenge and signature. Existing signed logs/evidence are never evicted. Legacy stores without explicit limits use these defaults when opened by the new helper.
 
 The unprivileged delayed-delivery queue is separately bounded to 64 MiB and 128 files. A full queue reports a capture gap without overwriting or discarding existing queued evidence. Invalid or unavailable recording permission prevents payload persistence. These are application-level limits, not an operating-system quota on other files a same-account process could create.
+
+## Names and compatibility
+
+The product, Python distribution, primary command and MCP server are **Rat Trap**, `rat-trap`, `rat-trap` and `rat-trap`. The requested repository name is `rat-trap`; that rename is pending GitHub browser sign-in. New recorder LaunchAgents use `com.chronodyne.rattrap.recorder` and log under `~/Library/Logs/RatTrap`.
+
+The internal `agent_audit` import package, `AGENT_AUDIT_*` environment variables, legacy `agent-audit` command alias and old evidence locations remain compatibility identifiers. The signed schemas (`agent-audit.event.v1/v2`) and signing-domain bytes (`local-agent-audit/event/v1/v2`) are part of existing verification; changing them would invalidate signatures. They are intentionally preserved. Earlier `local-agent-audit` MCP registrations and legacy recorder LaunchAgents require explicit retirement before switching integrations; recording stays off during that maintenance. No existing store is renamed or erased.
