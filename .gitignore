@@ -14,3 +14,7 @@ build-manifest.json
 events.jsonl
 evidence/
 checkpoints/
+# Private privacy-scan exports. Choose an output outside the checkout as well.
+report.json
+containment-plan.json
+MANIFEST.sha256

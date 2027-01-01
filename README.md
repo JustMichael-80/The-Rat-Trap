@@ -25,8 +25,18 @@ Use `rat-trap` after installing the Python package, or `python3 run.py` from thi
 | `report --project ID` | Generate the local offline report. |
 | `checkpoint --out /absolute/path.json` | Export a checkpoint without replacing an existing file. |
 | `verify --store PATH --checkpoint PATH` | Verify supported legacy v1 and protected v2 records. |
+| `privacy-scan --root PATH --out NEW_DIRECTORY` | Inspect explicitly selected local directories for privacy artifact indicators; write a private report and manual containment plan. |
+| `privacy-plan` | Print component-specific containment guidance without changing settings. |
 
 `init` refuses to create a plaintext user-owned signing key. A fresh v2 log and event-signing key are created by the root helper during `--provision`. Existing user-key history is preserved in place; it is not migrated or retroactively protected.
+
+## Privacy artifact triage
+
+The opt-in offline scanner covers **Umber Finch**, **Glistening Summit**, and **Sift** separately, plus a generic multi-signal fingerprinting candidate. It looks for names, symbols, domains and cookie markers in explicitly selected regular files. Stored artifacts do not establish execution, transmission, malicious intent or provider retention. An unmatched scan does not certify absence.
+
+`privacy-scan` is independent of the protected recorder: it does not require or enable recording, append to its ledger, install hooks, execute collected code, contact external services, or apply repairs. Reports are unsigned local observations. Use `--preserve-matches` to copy matched raw bytes into a new private output directory with SHA-256 hashes. These copies may contain credentials and chat data; keep them out of GitHub. A generated containment plan describes reversible controls and their limits for each component. Remediation is manual in this first version; the Sift hostname filter does not cover the other two components.
+
+See [privacy scanning and evidence-preserving containment](docs/privacy-scanning.md) for limits, commands, source references and verification. This feature is unreleased; the installed helper and 0.3.2 acceptance claims above are unchanged.
 
 The protected backend is the default. `AGENT_AUDIT_BACKEND=legacy` selects explicit offline or fixture compatibility only. Legacy mode cannot authorize sensitive actions and is not an installation fallback. Old history remains under `~/.local/share/agent-audit`; unprivileged views default to `~/.local/share/rat-trap`.
 
