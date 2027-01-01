@@ -6,6 +6,8 @@ AI coding agents can report a task complete while leaving missing work, weakened
 
 Rat Trap does not upload or publish evidence by itself. A cloud reviewer may send the evidence its chat client reads to that provider.
 
+The source checkout also includes opt-in privacy artifact triage for Umber Finch, Glistening Summit, Sift and a generic fingerprinting pattern. It produces local findings, optional evidence copies and a manual containment plan. See [privacy artifact triage](#privacy-artifact-triage) below.
+
 **Recording is off by default.** The production recorder uses a root-owned macOS helper. The helper and approval app have been installed and tested on the development Mac with recording disabled. Capture hooks and automatic startup remain disabled.
 
 ## Commands
@@ -30,15 +32,39 @@ Use `rat-trap` after installing the Python package, or `python3 run.py` from thi
 
 `init` refuses to create a plaintext user-owned signing key. A fresh v2 log and event-signing key are created by the root helper during `--provision`. Existing user-key history is preserved in place; it is not migrated or retroactively protected.
 
+The protected backend is the default. `AGENT_AUDIT_BACKEND=legacy` selects explicit offline or fixture compatibility only. Legacy mode cannot authorize sensitive actions and is not an installation fallback. Old history remains under `~/.local/share/agent-audit`; unprivileged views default to `~/.local/share/rat-trap`.
+
 ## Privacy artifact triage
 
 The opt-in offline scanner covers **Umber Finch**, **Glistening Summit**, and **Sift** separately, plus a generic multi-signal fingerprinting candidate. It looks for names, symbols, domains and cookie markers in explicitly selected regular files. Stored artifacts do not establish execution, transmission, malicious intent or provider retention. An unmatched scan does not certify absence.
 
 `privacy-scan` is independent of the protected recorder: it does not require or enable recording, append to its ledger, install hooks, execute collected code, contact external services, or apply repairs. Reports are unsigned local observations. Use `--preserve-matches` to copy matched raw bytes into a new private output directory with SHA-256 hashes. These copies may contain credentials and chat data; keep them out of GitHub. A generated containment plan describes reversible controls and their limits for each component. Remediation is manual in this first version; the Sift hostname filter does not cover the other two components.
 
-See [privacy scanning and evidence-preserving containment](docs/privacy-scanning.md) for limits, commands, source references and verification. This feature is unreleased; the installed helper and 0.3.2 acceptance claims above are unchanged.
+### Quick start from the source checkout
 
-The protected backend is the default. `AGENT_AUDIT_BACKEND=legacy` selects explicit offline or fixture compatibility only. Legacy mode cannot authorize sensitive actions and is not an installation fallback. Old history remains under `~/.local/share/agent-audit`; unprivileged views default to `~/.local/share/rat-trap`.
+Close the affected app if practical and select an existing directory deliberately. For example, on macOS:
+
+```sh
+python3 run.py privacy-scan \
+  --root "$HOME/Library/Application Support/Claude" \
+  --out "$HOME/rat-trap-private-check-001" \
+  --preserve-matches
+```
+
+Choose a fresh output name outside the checkout and scan roots. Omit `--preserve-matches` for a report-only scan. Keep output private and outside synced/shared locations; raw copies may include credentials or conversations. The scanner never overwrites an existing output directory. Symlinked roots/ancestors are refused; deliberately select a canonical path if necessary.
+
+| Output | Purpose |
+| --- | --- |
+| `report.json` | Findings, source references, catalog version, limits and coverage gaps. No matched payload excerpts or cookie values; paths and hashes remain private. |
+| `containment-plan.json` | Separate guidance for each component, including reversible controls, verification and limitations. Nothing is applied automatically. |
+| `MANIFEST.sha256` | Hashes for exported report, plan and optional matched-file copies; unsigned and not an authenticity proof. |
+| `evidence/<sha256>.bin` | Matched bytes, only with `--preserve-matches`. This is not a complete forensic image. |
+
+Exit status `0` means traversal completed within the selected scope, `2` means gaps or a stopped scan, and `1` means a command/export failure. Defaults are 16 MiB/file, 256 MiB total, 10,000 file entries/directories and depth 64. Oversize files, symlinks and special files are reported as gaps. The first read/traversal/change error stops scanning without retry; partial output is retained. Packed/encrypted content is not decoded. macOS/Linux POSIX APIs are required; Windows is unsupported.
+
+Validation for this update on December 31, 2026: `python3 -m unittest discover -s tests -v` ran 74 tests: **73 passed, one skipped** because an exported real Swift fixture was unavailable. All 15 new privacy tests passed using synthetic data. This does not establish real-world detection completeness, successful traffic blocking or a newly validated native installation.
+
+See [privacy scanning and evidence-preserving containment](docs/privacy-scanning.md) for source references and verification. This feature is unreleased; existing 0.3.2 helper acceptance claims remain historical. No native helper, signing protocol or production installation change is included.
 
 ## Native build and checks
 
