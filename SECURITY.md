@@ -12,6 +12,16 @@ The intended boundary protects the authoritative log against same-account rewrit
 
 Raw event and evidence records are not evicted to satisfy storage limits. Preserve the protected private store when updating or removing binaries. Existing user-key history remains in its original location and is not retroactively protected or migrated.
 
+## Offline privacy scanning
+
+The explicit `privacy-scan` command reads only operator-selected directories. It is a separate, unprivileged triage/export operation, not protected recording and not an alternate native ingestion endpoint. It has no network client and makes no system configuration changes. Findings and their SHA-256 manifest are unsigned local observations, not sealed ledger events or proof that a component ran. No native authorization or signing protocol changes accompany this feature.
+
+Reports omit matched payload excerpts and cookie values, but retain private source paths and content hashes. Optional matched-file copies can contain credentials and conversations. Never commit these exports or attach them to public issues. The output is a new mode-700 directory containing mode-600 files; these modes do not establish protection against the same account, existing inherited ACLs, administrator access, or backup/sync software. Preserve full profiles separately when forensic completeness matters. The scanner reads source files without intentionally writing them; filesystem access times may change. It does not decode compressed/encrypted caches, query live cookie databases, inspect memory, capture traffic or guarantee an atomic filesystem snapshot.
+
+Symlink roots/ancestors are rejected; symlink entries and special files are skipped and reported as coverage gaps. File reads use directory-relative descriptors, `O_NOFOLLOW`, regular-file checks and before/after metadata checks. Limits bound payload reads and traversal; first read/traversal/change errors stop the scan without retry. Previously written evidence is retained. Changes by a hostile same-account process and metadata restoration can defeat change detection. A failed export may leave partial output; preserve it and investigate rather than overwriting it.
+
+The containment plan is advisory and manual. It never injects fake telemetry, disables security checks, deletes caches, changes host settings, or claims comprehensive egress control. Browser rules and Claude Code opt-outs have separate scopes. Verify controls independently before calling a component contained.
+
 ## Reporting a security concern
 
 No dedicated security email or reporting contact is configured for this source alpha release. Do not publish exploit details or sensitive evidence. If the repository host offers private vulnerability reporting, use that channel; otherwise contact the maintainers privately through an already established channel. Do not include credentials, private keys, or raw user evidence in a report unless a maintainer has arranged a secure transfer.

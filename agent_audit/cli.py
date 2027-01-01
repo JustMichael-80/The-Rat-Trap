@@ -213,9 +213,27 @@ def main(argv=None):
     checkpoint.add_argument("--out", type=Path, required=True)
     report = subs.add_parser("report")
     report.add_argument("--project", required=True)
+    privacy = subs.add_parser("privacy-scan", help="Explicit offline artifact triage; no recorder or host changes")
+    privacy.add_argument("--root", action="append", required=True, type=Path, help="Directory to inspect; repeat for disjoint roots")
+    privacy.add_argument("--out", required=True, type=Path, help="New private output directory outside all scan roots")
+    privacy.add_argument("--preserve-matches", action="store_true", help="Copy matched raw files; may include credentials and private data")
+    privacy.add_argument("--max-file-bytes", type=int, default=16 * 1024 * 1024)
+    privacy.add_argument("--max-total-bytes", type=int, default=256 * 1024 * 1024)
+    privacy.add_argument("--max-files", type=int, default=10000)
+    subs.add_parser("privacy-plan", help="Print manual, reversible containment guidance; apply nothing")
     args = parser.parse_args(argv)
     try:
-        if args.command == "init":
+        if args.command == "privacy-scan":
+            from .privacy import scan
+            result = scan(args.root, args.out, preserve_matches=args.preserve_matches,
+                          max_file_bytes=args.max_file_bytes, max_total_bytes=args.max_total_bytes,
+                          max_files=args.max_files)
+            print(json.dumps(result, indent=2, ensure_ascii=True))
+            return 0 if result["status"] == "complete" else 2
+        elif args.command == "privacy-plan":
+            from .privacy import containment_plan
+            result = containment_plan()
+        elif args.command == "init":
             raise PermissionError("Provision the root-owned macOS helper first; production initialization no longer creates a user-readable signing key")
         elif args.command == "install":
             from .native import NativeClient
